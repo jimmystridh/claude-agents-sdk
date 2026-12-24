@@ -1,7 +1,14 @@
 //! MCP (Model Context Protocol) tool support.
 //!
-//! This module provides functionality for defining SDK-managed tools that
-//! run in-process rather than as external servers.
+//! This module provides types for defining tools that are meant to run in-process
+//! rather than as external servers.
+//!
+//! The SDK can't offer these tools to Claude yet, as [`ClaudeAgentOptions`] has no
+//! place for them. Until it has, run an external MCP server and add it to
+//! [`ClaudeAgentOptions::mcp_servers`].
+//!
+//! [`ClaudeAgentOptions`]: crate::ClaudeAgentOptions
+//! [`ClaudeAgentOptions::mcp_servers`]: crate::ClaudeAgentOptions::mcp_servers
 //!
 //! # Feature Flag
 //!
@@ -206,7 +213,7 @@ pub type ToolHandler =
 
 /// SDK MCP tool definition.
 ///
-/// Represents a tool that can be registered with the SDK for in-process execution.
+/// Represents a tool that is meant for in-process execution.
 pub struct SdkMcpTool {
     /// Tool name.
     pub name: String,
@@ -280,8 +287,7 @@ pub struct McpSdkServerConfig {
 ///
 /// # Returns
 ///
-/// A tuple of (config, tools) where config can be added to options.mcp_servers
-/// and tools should be stored for handling tool calls.
+/// A tuple of (config, tools). Neither can be passed to the SDK yet.
 ///
 /// # Examples
 ///

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The README no longer promises tools that run in-process, and its examples compile again.
+
+### Changed
+
 ## [0.1.7] - 2026-02-22
 
 ### Fixed
