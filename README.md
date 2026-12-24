@@ -10,7 +10,7 @@ Inspired by the [Python Claude Agent SDK](https://github.com/anthropics/claude-a
 - **Streaming Client**: Full bidirectional `ClaudeClient` for complex interactions
 - **Tool Permissions**: Control which tools Claude can use with callbacks
 - **Hooks**: Register callbacks for various lifecycle events
-- **MCP Tools**: Define custom tools that run in-process
+- **MCP Servers**: Connect external MCP servers over stdio, SSE or HTTP
 - **Type Safety**: Strongly-typed messages, content blocks, and options
 - **Async/Await**: Built on Tokio for efficient async operations
 
@@ -25,17 +25,14 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 ```
 
-For MCP tool support:
-
-```toml
-[dependencies]
-claude-agents-sdk = { version = "0.1", features = ["mcp"] }
-```
+The `mcp` feature adds types for defining custom tools. The SDK can't offer those
+tools to Claude yet: use an external MCP server (`ClaudeAgentOptions::mcp_servers`)
+instead.
 
 ## Prerequisites
 
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed and authenticated
-- Rust 1.75 or later
+- Rust 1.85 or later
 
 ## Quick Start
 
@@ -50,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = ClaudeAgentOptions::new()
         .with_max_turns(3);
 
-    let mut stream = query("What is 2 + 2?", Some(options), None).await?;
+    let mut stream = query("What is 2 + 2?", Some(options)).await?;
 
     while let Some(message) = stream.next().await {
         match message? {
@@ -73,7 +70,7 @@ use claude_agents_sdk::{ClaudeClient, ClaudeAgentOptions};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = ClaudeClient::new(None, None);
+    let mut client = ClaudeClient::new(None);
     client.connect().await?;
 
     // First query
@@ -126,14 +123,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Entry Points
 
-- `query(prompt, options, transport)` - One-shot query returning a message stream
+- `query(prompt, options)` - One-shot query returning a message stream
 - `query_all(prompt, options)` - Collect all messages from a query
 - `query_result(prompt, options)` - Get final response and result metadata
 
 ### ClaudeClient
 
 ```rust
-let mut client = ClaudeClient::new(options, transport);
+let mut client = ClaudeClient::new(options);
 client.connect().await?;
 client.query("Hello").await?;
 let (response, result) = client.receive_response().await?;
@@ -219,7 +216,7 @@ cargo run --example system_prompt
 # Budget limits
 cargo run --example max_budget_usd
 
-# MCP tools (requires --features mcp)
+# MCP tool definitions (requires --features mcp)
 cargo run --example mcp_calculator --features mcp
 ```
 
@@ -395,7 +392,7 @@ All SDK functions return `Result<T, ClaudeSDKError>`:
 use claude_agents_sdk::Result;
 
 async fn my_function() -> Result<String> {
-    let mut client = ClaudeClient::new(None, None);
+    let mut client = ClaudeClient::new(None);
     client.connect().await?;  // Propagates errors with ?
     // ...
     Ok("success".to_string())

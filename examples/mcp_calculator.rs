@@ -1,11 +1,10 @@
 //! Example: Calculator MCP Server (Rust port of mcp_calculator.py).
 //!
-//! This example demonstrates how to create an in-process MCP server with
-//! calculator tools using the Claude Agents SDK.
+//! This example demonstrates how to define calculator tools using the Claude
+//! Agents SDK.
 //!
-//! Unlike external MCP servers that require separate processes, this server
-//! runs directly within your Rust application, providing better performance
-//! and simpler deployment.
+//! The SDK can't offer these tools to Claude yet, so Claude answers the prompts
+//! without them.
 //!
 //! Run with: cargo run --example mcp_calculator --features mcp
 
@@ -209,9 +208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
     );
 
-    // Configure Claude to use the calculator server with allowed tools
-    // Note: SDK MCP servers are not yet fully implemented in the control protocol.
-    // This example demonstrates the API but may not work end-to-end.
+    // Allow the calculator tools, for when the SDK can offer them to Claude
     let options = ClaudeAgentOptions::new().with_allowed_tools(vec![
         "mcp__calc__add".to_string(),
         "mcp__calc__subtract".to_string(),
