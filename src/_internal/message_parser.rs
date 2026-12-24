@@ -122,7 +122,8 @@ fn parse_system_message(raw: serde_json::Value) -> Result<Message> {
         .unwrap_or("unknown")
         .to_string();
 
-    let data = raw.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    // The CLI sends the fields next to "type" and "subtype", so the data is the whole message
+    let data = raw.get("data").cloned().unwrap_or(raw);
 
     Ok(Message::System(SystemMessage { subtype, data }))
 }
@@ -702,7 +703,7 @@ mod tests {
         let msg = parse_message(raw).unwrap().unwrap();
         if let Message::System(s) = msg {
             assert_eq!(s.subtype, "unknown");
-            assert!(s.data.is_null());
+            assert_eq!(s.data, serde_json::json!({"type": "system"}));
         } else {
             panic!("Expected system message");
         }

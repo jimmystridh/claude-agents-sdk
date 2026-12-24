@@ -9,9 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A permission request is refused when there is no `can_use_tool` callback. It was allowed.
+- `can_use_tool` makes the CLI ask (`--permission-prompt-tool stdio`), and an allowed tool gets its input back. `permission_prompt_tool_name` and `plugins` were ignored.
+- Hooks are registered under `hookCallbackIds`, so that the CLI calls them. Their input keeps its `hook_event_name`, and `updated_mcp_tool_output` is sent as `updatedMCPToolOutput`.
+- Command-line flags match Python SDK 0.1.39: `--allowedTools`, `--disallowedTools`, `--tools` (also for an empty list), `--mcp-config`, `--setting-sources`, `--json-schema` and `--betas`. Sandbox settings go into `--settings`, and file checkpointing is an environment variable.
+- A CLI that exits with an error ends the stream with `ClaudeSDKError::Process` and its exit code. Requests that wait for an answer fail at once instead of after the timeout.
+- `max_buffer_size` limits the size of a message.
+- Callbacks no longer hold up the messages. A callback that panics is answered with an error.
+- Hook callbacks that aren't registered and unsupported control requests are answered with an error.
+- `SystemMessage::data` holds the message as the CLI sends it. It was always null.
+- `check_cli_version` finds the version in `2.1.358 (Claude Code)`.
+- Blank lines from the CLI are skipped, and a missing working directory is named in the error.
+- No panic when trace logging cuts a message inside a character, or when an environment variable isn't Unicode.
 - The README no longer promises tools that run in-process, and its examples compile again.
 
 ### Changed
+
+- Without `setting_sources`, the CLI loads no settings files, as in Python SDK 0.1.39.
+- Messages over 1 MB are an error unless `max_buffer_size` is raised.
+- Callbacks can run at the same time as each other.
+- Setting `user` is a configuration error. The CLI has no flag for it.
 
 ## [0.1.7] - 2026-02-22
 

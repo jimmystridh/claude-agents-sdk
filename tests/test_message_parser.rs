@@ -190,6 +190,25 @@ fn test_parse_system_message() {
 }
 
 #[test]
+fn test_parse_system_message_as_the_cli_sends_it() {
+    let raw = json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "sess_123",
+        "slash_commands": ["compact"]
+    });
+
+    let msg = parse_message(raw.clone()).unwrap().unwrap();
+    match msg {
+        Message::System(sys) => {
+            assert_eq!(sys.subtype, "init");
+            assert_eq!(sys.data, raw);
+        }
+        _ => panic!("Expected system message"),
+    }
+}
+
+#[test]
 fn test_parse_result_message() {
     let raw = json!({
         "type": "result",
