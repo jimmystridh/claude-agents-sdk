@@ -10,6 +10,7 @@ use tokio_stream::Stream;
 use tracing::{debug, info};
 
 use super::query::Query;
+use super::sdk_mcp::SdkMcpServers;
 use super::transport::{SubprocessTransport, Transport};
 use crate::errors::{ClaudeSDKError, Result};
 use crate::types::*;
@@ -142,13 +143,15 @@ impl InternalClient {
             ));
         }
 
-        let has_hooks_or_callbacks = options.can_use_tool.is_some() || options.hooks.is_some();
+        let has_callbacks = options.can_use_tool.is_some()
+            || options.hooks.is_some()
+            || !SdkMcpServers::new(&options.mcp_servers).is_empty();
 
         let mut client = InternalClient::new(options);
         client.connect().await?;
 
-        if has_hooks_or_callbacks {
-            // For queries with hooks/callbacks, stdin must stay open for
+        if has_callbacks {
+            // For queries with hooks, callbacks or in-process tools, stdin must stay open for
             // bidirectional control protocol. The reader task will close
             // stdin when it sees the Result message.
             client.set_close_stdin_on_result(true);

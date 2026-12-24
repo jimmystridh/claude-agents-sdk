@@ -1,18 +1,18 @@
 //! Example: Calculator MCP Server (Rust port of mcp_calculator.py).
 //!
-//! This example demonstrates how to define calculator tools using the Claude
-//! Agents SDK.
-//!
-//! The SDK can't offer these tools to Claude yet, so Claude answers the prompts
-//! without them.
+//! This example demonstrates how to define calculator tools that run in-process,
+//! and how to let Claude call them.
 //!
 //! Run with: cargo run --example mcp_calculator --features mcp
 
 #[cfg(feature = "mcp")]
 use claude_agents_sdk::{
     mcp::{create_sdk_mcp_server, SdkMcpTool, ToolInputSchema, ToolResult},
-    ClaudeAgentOptions, ClaudeClient, ContentBlock, Message, UserMessageContent,
+    ClaudeAgentOptions, ClaudeClient, ContentBlock, McpServerConfig, McpServersConfig, Message,
+    UserMessageContent,
 };
+#[cfg(feature = "mcp")]
+use std::collections::HashMap;
 #[cfg(feature = "mcp")]
 use tokio_stream::StreamExt;
 
@@ -195,7 +195,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Create the calculator server with all tools
-    let (_config, _tools) = create_sdk_mcp_server(
+    let (server, _) = create_sdk_mcp_server(
         "calculator",
         "2.0.0",
         vec![
@@ -208,8 +208,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
     );
 
-    // Allow the calculator tools, for when the SDK can offer them to Claude
-    let options = ClaudeAgentOptions::new().with_allowed_tools(vec![
+    // The key of the server is part of the tool names
+    let mut options = ClaudeAgentOptions::new().with_allowed_tools(vec![
         "mcp__calc__add".to_string(),
         "mcp__calc__subtract".to_string(),
         "mcp__calc__multiply".to_string(),
@@ -217,6 +217,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "mcp__calc__sqrt".to_string(),
         "mcp__calc__power".to_string(),
     ]);
+    options.mcp_servers = McpServersConfig::Map(HashMap::from([(
+        "calc".to_string(),
+        McpServerConfig::Sdk(server),
+    )]));
 
     // Example prompts to demonstrate calculator usage
     let prompts = [

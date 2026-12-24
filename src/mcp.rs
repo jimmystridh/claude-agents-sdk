@@ -1,13 +1,13 @@
 //! MCP (Model Context Protocol) tool support.
 //!
-//! This module provides types for defining tools that are meant to run in-process
-//! rather than as external servers.
+//! This module provides types for tools that run in-process rather than in an
+//! external server. Claude can call them once their server is in
+//! [`ClaudeAgentOptions::mcp_servers`], as `mcp__<key of the server>__<tool>`.
 //!
-//! The SDK can't offer these tools to Claude yet, as [`ClaudeAgentOptions`] has no
-//! place for them. Until it has, run an external MCP server and add it to
-//! [`ClaudeAgentOptions::mcp_servers`].
+//! Claude gets every failure as an error result: one that the tool returns, a panic,
+//! an unknown tool, and arguments that don't fit the [`ToolInputSchema`]. Of the
+//! schema, only the required properties and the `type` of each property are checked.
 //!
-//! [`ClaudeAgentOptions`]: crate::ClaudeAgentOptions
 //! [`ClaudeAgentOptions::mcp_servers`]: crate::ClaudeAgentOptions::mcp_servers
 //!
 //! # Feature Flag
@@ -231,6 +231,43 @@ impl ToolInputSchema {
         }
         self
     }
+
+    /// Check the required properties and the type of each property.
+    pub(crate) fn check(&self, arguments: &Value) -> Result<(), String> {
+        let Some(arguments) = arguments.as_object() else {
+            return Err("the arguments are not an object".to_string());
+        };
+        if let Some(name) = self
+            .required
+            .iter()
+            .find(|name| !arguments.contains_key(*name))
+        {
+            return Err(format!("'{name}' is a required property"));
+        }
+        for (name, value) in arguments {
+            let schema = self.properties.get(name);
+            if let Some(expected) = schema.and_then(|schema| schema["type"].as_str()) {
+                if !has_type(value, expected) {
+                    return Err(format!("'{name}' is not of type '{expected}'"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a value has a type of JSON Schema. Types that aren't known fit every value.
+fn has_type(value: &Value, expected: &str) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.as_f64().is_some_and(|number| number.fract() == 0.0),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "null" => value.is_null(),
+        _ => true,
+    }
 }
 
 /// Type alias for tool handler functions.
@@ -239,7 +276,9 @@ pub type ToolHandler =
 
 /// SDK MCP tool definition.
 ///
-/// Represents a tool that is meant for in-process execution.
+/// Represents a tool that runs in-process.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SdkMcpTool {
     /// Tool name.
     pub name: String,
@@ -248,8 +287,10 @@ pub struct SdkMcpTool {
     /// Input schema.
     pub input_schema: ToolInputSchema,
     /// Handler function.
+    #[serde(skip)]
     pub handler: ToolHandler,
     /// Optional annotations describing tool behavior.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub annotations: Option<ToolAnnotations>,
 }
 
@@ -295,12 +336,24 @@ impl std::fmt::Debug for SdkMcpTool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpSdkServerConfig {
     /// Server type (always "sdk").
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default = "default_server_type")]
     pub server_type: String,
     /// Server name.
     pub name: String,
     /// Server version.
+    #[serde(default = "default_server_version")]
     pub version: String,
+    /// Tools that Claude can call. They stay in this process.
+    #[serde(skip)]
+    pub tools: Vec<SdkMcpTool>,
+}
+
+fn default_server_type() -> String {
+    "sdk".to_string()
+}
+
+fn default_server_version() -> String {
+    "1.0.0".to_string()
 }
 
 /// Create an SDK MCP server configuration.
@@ -313,12 +366,16 @@ pub struct McpSdkServerConfig {
 ///
 /// # Returns
 ///
-/// A tuple of (config, tools). Neither can be passed to the SDK yet.
+/// A tuple of (config, tools). The config holds the tools and goes into
+/// [`ClaudeAgentOptions::mcp_servers`](crate::ClaudeAgentOptions::mcp_servers). The second
+/// value is a copy of the tools.
 ///
 /// # Examples
 ///
 /// ```rust,no_run
 /// use claude_agents_sdk::mcp::{create_sdk_mcp_server, SdkMcpTool, ToolInputSchema, ToolResult};
+/// use claude_agents_sdk::{ClaudeAgentOptions, McpServerConfig, McpServersConfig};
+/// use std::collections::HashMap;
 ///
 /// let calculator = SdkMcpTool::new(
 ///     "add",
@@ -335,7 +392,14 @@ pub struct McpSdkServerConfig {
 ///     },
 /// );
 ///
-/// let (config, tools) = create_sdk_mcp_server("calculator", "1.0.0", vec![calculator]);
+/// let (config, _) = create_sdk_mcp_server("calculator", "1.0.0", vec![calculator]);
+///
+/// let mut options =
+///     ClaudeAgentOptions::new().with_allowed_tools(vec!["mcp__calc__add".to_string()]);
+/// options.mcp_servers = McpServersConfig::Map(HashMap::from([(
+///     "calc".to_string(),
+///     McpServerConfig::Sdk(config),
+/// )]));
 /// ```
 pub fn create_sdk_mcp_server(
     name: impl Into<String>,
@@ -346,6 +410,7 @@ pub fn create_sdk_mcp_server(
         server_type: "sdk".to_string(),
         name: name.into(),
         version: version.into(),
+        tools: tools.clone(),
     };
 
     (config, tools)

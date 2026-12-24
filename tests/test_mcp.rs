@@ -307,6 +307,7 @@ fn test_mcp_sdk_server_config_serialization() {
         server_type: "sdk".to_string(),
         name: "test-server".to_string(),
         version: "1.0.0".to_string(),
+        tools: vec![],
     };
 
     let serialized = serde_json::to_value(&config).unwrap();

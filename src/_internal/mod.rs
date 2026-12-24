@@ -6,6 +6,7 @@
 pub mod client;
 pub mod message_parser;
 pub mod query;
+mod sdk_mcp;
 pub mod transport;
 
 pub use client::InternalClient;

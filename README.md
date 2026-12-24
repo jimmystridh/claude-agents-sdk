@@ -11,6 +11,7 @@ Inspired by the [Python Claude Agent SDK](https://github.com/anthropics/claude-a
 - **Tool Permissions**: Control which tools Claude can use with callbacks
 - **Hooks**: Register callbacks for various lifecycle events
 - **MCP Servers**: Connect external MCP servers over stdio, SSE or HTTP
+- **In-Process Tools**: Let Claude call your own Rust functions (`mcp` feature)
 - **Type Safety**: Strongly-typed messages, content blocks, and options
 - **Async/Await**: Built on Tokio for efficient async operations
 
@@ -25,9 +26,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 ```
 
-The `mcp` feature adds types for defining custom tools. The SDK can't offer those
-tools to Claude yet: use an external MCP server (`ClaudeAgentOptions::mcp_servers`)
-instead.
+Add `features = ["mcp"]` for tools that run in your own process.
 
 ## Prerequisites
 
@@ -118,6 +117,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+### With In-Process Tools
+
+Claude can call Rust functions in your program, without a separate MCP server.
+This needs the `mcp` feature.
+
+```rust
+use claude_agents_sdk::{
+    create_sdk_mcp_server, query_all, tool, ClaudeAgentOptions, McpServerConfig, McpServersConfig,
+};
+use std::collections::HashMap;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let add = tool! {
+        /// Add two numbers.
+        fn add(a: f64, b: f64) -> ToolResult {
+            ToolResult::text((a + b).to_string())
+        }
+    };
+    let (server, _) = create_sdk_mcp_server("calculator", "1.0.0", vec![add]);
+
+    let mut options =
+        ClaudeAgentOptions::new().with_allowed_tools(vec!["mcp__calc__add".to_string()]);
+    options.mcp_servers = McpServersConfig::Map(HashMap::from([(
+        "calc".to_string(),
+        McpServerConfig::Sdk(server),
+    )]));
+
+    for message in query_all("What is 15 + 27?", Some(options)).await? {
+        println!("{message:?}");
+    }
+    Ok(())
+}
+```
+
+Use `SdkMcpTool::new` to write the input schema yourself. When a tool fails, return
+`ToolResult::error`: Claude reads the text and can try again.
 
 ## API Reference
 
@@ -216,7 +253,7 @@ cargo run --example system_prompt
 # Budget limits
 cargo run --example max_budget_usd
 
-# MCP tool definitions (requires --features mcp)
+# In-process tools (requires --features mcp)
 cargo run --example mcp_calculator --features mcp
 ```
 
@@ -424,6 +461,7 @@ Key internal components:
 | Streaming client | `ClaudeSDKClient` | `ClaudeClient` |
 | Tool callback | `can_use_tool` | `can_use_tool` |
 | Hooks | `hooks` dict | `hooks` HashMap |
+| In-process tools | `create_sdk_mcp_server()` | `create_sdk_mcp_server()` |
 | Async | asyncio | tokio |
 | Type safety | TypedDict | Enums + Structs |
 

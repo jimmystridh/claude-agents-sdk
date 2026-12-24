@@ -466,3 +466,362 @@ fn test_environment_variable_that_is_not_unicode() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+// ============================================================================
+// In-process tools
+// ============================================================================
+
+#[cfg(feature = "mcp")]
+mod in_process_tools {
+    use super::*;
+    use claude_agents_sdk::mcp::{
+        create_sdk_mcp_server, McpSdkServerConfig, SdkMcpTool, ToolAnnotations, ToolContent,
+        ToolInputSchema, ToolResult,
+    };
+    use claude_agents_sdk::{McpServerConfig, McpServersConfig, McpStdioServerConfig};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn server(tools: Vec<SdkMcpTool>) -> McpSdkServerConfig {
+        create_sdk_mcp_server("calculator", "2.0.0", tools).0
+    }
+
+    fn add_tool() -> SdkMcpTool {
+        SdkMcpTool::new(
+            "add",
+            "Add two numbers",
+            ToolInputSchema::object()
+                .number_property("a", "First number")
+                .number_property("b", "Second number")
+                .required_property("a")
+                .required_property("b"),
+            |input| async move {
+                let sum = input["a"].as_f64().unwrap() + input["b"].as_f64().unwrap();
+                ToolResult::text(sum.to_string())
+            },
+        )
+    }
+
+    /// A tool without arguments that always gives the same result.
+    fn constant_tool(name: &str, result: ToolResult) -> SdkMcpTool {
+        SdkMcpTool::new(name, "", ToolInputSchema::object(), move |_| {
+            let result = result.clone();
+            async move { result }
+        })
+    }
+
+    fn options_with(script: &str, server: McpSdkServerConfig) -> ClaudeAgentOptions {
+        let mut options = options_for(script);
+        options.mcp_servers = McpServersConfig::Map(HashMap::from([(
+            "calc".to_string(),
+            McpServerConfig::Sdk(server),
+        )]));
+        options
+    }
+
+    fn ask_server(server_name: &str, message: &Value) -> String {
+        let request =
+            json!({"subtype": "mcp_message", "server_name": server_name, "message": message});
+        format!("ask '{request}'")
+    }
+
+    /// The JSON-RPC answer that the stand-in gets from the server `calc`.
+    async fn answer_to(server: McpSdkServerConfig, message: Value) -> Value {
+        let script = format!(
+            "answer_initialize; read -r prompt; {}; show_reply; finish",
+            ask_server("calc", &message)
+        );
+
+        let reply = reply_in(&converse(options_with(&script, server)).await);
+
+        assert_eq!(reply["subtype"], "success");
+        reply["response"]["mcp_response"].clone()
+    }
+
+    async fn call(server: McpSdkServerConfig, params: Value) -> Value {
+        let message = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params});
+        let answer = answer_to(server, message).await;
+        assert_eq!(answer["jsonrpc"], "2.0");
+        assert_eq!(answer["id"], 7);
+        answer
+    }
+
+    fn error_result(text: &str) -> Value {
+        json!({"content": [{"type": "text", "text": text}], "isError": true})
+    }
+
+    #[tokio::test]
+    async fn test_cli_is_told_about_the_servers() {
+        let script = r#"
+            while [ "$1" != --mcp-config ]; do shift; done
+            answer_initialize; read -r prompt
+            say '{"type":"system","subtype":"config","data":'"$2"'}'
+            finish"#;
+        let mut options = options_with(script, server(vec![add_tool()]));
+        let McpServersConfig::Map(servers) = &mut options.mcp_servers else {
+            panic!("Expected a map of servers");
+        };
+        servers.insert(
+            "files".to_string(),
+            McpServerConfig::Stdio(McpStdioServerConfig {
+                server_type: "stdio".to_string(),
+                command: "file-server".to_string(),
+                args: Vec::new(),
+                env: HashMap::new(),
+            }),
+        );
+
+        let messages = converse(options).await;
+
+        let Message::System(system) = &messages[0] else {
+            panic!("Expected the configuration");
+        };
+        assert_eq!(
+            system.data,
+            json!({"mcpServers": {
+                "calc": {"type": "sdk", "name": "calculator"},
+                "files": {"type": "stdio", "command": "file-server"},
+            }})
+        );
+    }
+
+    #[tokio::test]
+    async fn test_handshake() {
+        let initialize = json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}}
+        });
+        let answer = answer_to(server(vec![add_tool()]), initialize).await;
+        assert_eq!(
+            answer,
+            json!({"jsonrpc": "2.0", "id": 0, "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "calculator", "version": "2.0.0"},
+            }})
+        );
+
+        let ping = json!({"jsonrpc": "2.0", "id": "p", "method": "ping"});
+        assert_eq!(
+            answer_to(server(vec![]), ping).await,
+            json!({"jsonrpc": "2.0", "id": "p", "result": {}})
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notifications_are_only_acknowledged() {
+        for method in ["notifications/initialized", "notifications/cancelled"] {
+            let answer = answer_to(server(vec![]), json!({"jsonrpc": "2.0", "method": method}));
+
+            assert_eq!(answer.await, json!({"jsonrpc": "2.0", "result": {}}));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_servers_are_reachable_before_the_session_is_initialized() {
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let script = format!(
+            r#"read -r initialize
+            {}; read -r reply
+            id=${{initialize#*'"request_id":"'}}; id=${{id%%'"'*}}
+            say '{{"type":"control_response","response":{{"subtype":"success","request_id":"'"$id"'","response":{{}}}}}}'
+            read -r prompt
+            say '{{"type":"system","subtype":"reply","data":'"$reply"'}}'
+            finish"#,
+            ask_server("calc", &list)
+        );
+
+        let reply = reply_in(&converse(options_with(&script, server(vec![add_tool()]))).await);
+
+        let tools = &reply["response"]["mcp_response"]["result"]["tools"];
+        assert_eq!(tools[0]["name"], "add");
+    }
+
+    #[tokio::test]
+    async fn test_tools_are_listed() {
+        let forget =
+            constant_tool("forget", ToolResult::text("done")).with_annotations(ToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(true),
+                ..Default::default()
+            });
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+
+        let answer = answer_to(server(vec![add_tool(), forget]), list).await;
+
+        assert_eq!(
+            answer,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+                {
+                    "name": "add",
+                    "description": "Add two numbers",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "a": {"type": "number", "description": "First number"},
+                            "b": {"type": "number", "description": "Second number"},
+                        },
+                        "required": ["a", "b"],
+                    },
+                },
+                {
+                    "name": "forget",
+                    "description": "",
+                    "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": false, "destructiveHint": true},
+                },
+            ]}})
+        );
+    }
+
+    #[tokio::test]
+    async fn test_tool_is_called_with_its_arguments() {
+        let answer = call(
+            server(vec![
+                constant_tool("other", ToolResult::text("x")),
+                add_tool(),
+            ]),
+            json!({"name": "add", "arguments": {"a": 2, "b": 0.5}}),
+        )
+        .await;
+
+        assert_eq!(
+            answer["result"],
+            json!({"content": [{"type": "text", "text": "2.5"}], "isError": false})
+        );
+    }
+
+    #[tokio::test]
+    async fn test_arguments_can_be_left_out() {
+        let echo = SdkMcpTool::new("echo", "", ToolInputSchema::object(), |input| async move {
+            ToolResult::text(input.to_string())
+        });
+
+        for params in [
+            json!({"name": "echo"}),
+            json!({"name": "echo", "arguments": null}),
+        ] {
+            let answer = call(server(vec![echo.clone()]), params).await;
+
+            assert_eq!(answer["result"]["content"][0]["text"], "{}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_image_results_are_passed_on() {
+        let chart = constant_tool(
+            "chart",
+            ToolResult::with_content(vec![
+                ToolContent::text("Sales"),
+                ToolContent::image("aGVq", "image/png"),
+            ]),
+        );
+
+        let answer = call(server(vec![chart]), json!({"name": "chart"})).await;
+
+        assert_eq!(
+            answer["result"]["content"],
+            json!([
+                {"type": "text", "text": "Sales"},
+                {"type": "image", "data": "aGVq", "mimeType": "image/png"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn test_failures_are_results_that_claude_can_read() {
+        let fail = constant_tool("fail", ToolResult::error("No such account"));
+        let answer = call(server(vec![fail]), json!({"name": "fail"})).await;
+        assert_eq!(answer["result"], error_result("No such account"));
+
+        let answer = call(server(vec![add_tool()]), json!({"name": "divide"})).await;
+        assert_eq!(answer["result"], error_result("Tool 'divide' not found"));
+
+        let panics = SdkMcpTool::new(
+            "panics",
+            "",
+            ToolInputSchema::object(),
+            |input| async move {
+                assert!(input["ready"].is_boolean(), "this tool panics on purpose");
+                ToolResult::text("ready")
+            },
+        );
+        let answer = call(server(vec![panics]), json!({"name": "panics"})).await;
+        assert_eq!(answer["result"], error_result("Tool 'panics' panicked"));
+    }
+
+    #[tokio::test]
+    async fn test_arguments_that_dont_fit_the_schema_never_reach_the_tool() {
+        for (arguments, problem) in [
+            (json!({"a": 1}), "'b' is a required property"),
+            (json!({"a": 1, "b": "2"}), "'b' is not of type 'number'"),
+            (json!([1, 2]), "the arguments are not an object"),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut tool = add_tool();
+            let counted = Arc::clone(&calls);
+            tool.handler = Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { ToolResult::text("called") })
+            });
+
+            let answer = call(
+                server(vec![tool]),
+                json!({"name": "add", "arguments": arguments}),
+            )
+            .await;
+
+            assert_eq!(
+                answer["result"],
+                error_result(&format!("Input validation error: {problem}"))
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_requests_that_cant_be_routed_are_json_rpc_errors() {
+        let unknown_method = json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"});
+        assert_eq!(
+            answer_to(server(vec![]), unknown_method).await,
+            json!({"jsonrpc": "2.0", "id": 3, "error": {
+                "code": -32601, "message": "Method 'resources/list' not found"
+            }})
+        );
+
+        let answer = call(server(vec![add_tool()]), json!({"arguments": {}})).await;
+        assert_eq!(answer["error"]["code"], -32602);
+
+        let list = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"});
+        let script = format!(
+            "answer_initialize; read -r prompt; {}; show_reply; finish",
+            ask_server("nobody", &list)
+        );
+        let reply = reply_in(&converse(options_with(&script, server(vec![]))).await);
+        assert_eq!(
+            reply["response"]["mcp_response"],
+            json!({"jsonrpc": "2.0", "id": 4, "error": {
+                "code": -32601, "message": "Server 'nobody' not found"
+            }})
+        );
+    }
+
+    #[tokio::test]
+    async fn test_one_shot_query_stays_open_for_its_tools() {
+        let add = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "add", "arguments": {"a": 15, "b": 27}}
+        });
+        let script = format!(
+            "answer_initialize; read -r prompt; sleep 0.2; {}; show_reply; finish",
+            ask_server("calc", &add)
+        );
+        let options = options_with(&script, server(vec![add_tool()]));
+
+        let messages = before_deadline(query_all("Add 15 and 27", Some(options)))
+            .await
+            .unwrap();
+
+        let result = &reply_in(&messages)["response"]["mcp_response"]["result"];
+        assert_eq!(result["content"][0]["text"], "42");
+    }
+}

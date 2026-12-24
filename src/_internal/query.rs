@@ -22,6 +22,7 @@ use super::message_parser::{
     is_control_request, is_control_response, parse_control_request, parse_control_response,
     parse_message,
 };
+use super::sdk_mcp::SdkMcpServers;
 use super::transport::{SubprocessTransport, Transport};
 use crate::errors::{ClaudeSDKError, Result};
 use crate::types::*;
@@ -64,6 +65,8 @@ pub struct Query {
     can_use_tool: Option<CanUseTool>,
     /// Hook configurations.
     hooks: Option<HashMap<HookEvent, Vec<HookMatcher>>>,
+    /// In-process MCP servers.
+    sdk_mcp_servers: SdkMcpServers,
     /// Hook callback registry (callback_id -> callback function).
     hook_callbacks: Arc<RwLock<HashMap<String, HookCallback>>>,
     /// Whether the query has been started.
@@ -98,6 +101,7 @@ impl Query {
             pending_requests: Arc::new(RwLock::new(HashMap::new())),
             can_use_tool: options.can_use_tool.clone(),
             hooks: options.hooks.clone(),
+            sdk_mcp_servers: SdkMcpServers::new(&options.mcp_servers),
             hook_callbacks: Arc::new(RwLock::new(HashMap::new())),
             started: false,
             reader_task: None,
@@ -141,6 +145,7 @@ impl Query {
         let pending_requests = Arc::clone(&self.pending_requests);
         let can_use_tool = self.can_use_tool.clone();
         let hook_callbacks = Arc::clone(&self.hook_callbacks);
+        let sdk_mcp_servers = self.sdk_mcp_servers.clone();
         let close_stdin_on_result = Arc::clone(&self.close_stdin_on_result);
 
         // Spawn background reader task
@@ -152,6 +157,7 @@ impl Query {
                 pending_requests,
                 can_use_tool,
                 hook_callbacks,
+                sdk_mcp_servers,
                 &mut shutdown_rx,
                 close_stdin_on_result,
             )
@@ -174,6 +180,7 @@ impl Query {
         pending_requests: Arc<RwLock<HashMap<String, PendingRequest>>>,
         can_use_tool: Option<CanUseTool>,
         hook_callbacks: Arc<RwLock<HashMap<String, HookCallback>>>,
+        sdk_mcp_servers: SdkMcpServers,
         shutdown_rx: &mut mpsc::Receiver<()>,
         close_stdin_on_result: Arc<AtomicBool>,
     ) {
@@ -206,6 +213,7 @@ impl Query {
                                     Arc::clone(&transport),
                                     can_use_tool.clone(),
                                     Arc::clone(&hook_callbacks),
+                                    sdk_mcp_servers.clone(),
                                 ));
                             } else {
                                 // Regular message — check if it's a result
@@ -352,6 +360,7 @@ impl Query {
         transport: Arc<Mutex<SubprocessTransport>>,
         can_use_tool: Option<CanUseTool>,
         hook_callbacks: Arc<RwLock<HashMap<String, HookCallback>>>,
+        sdk_mcp_servers: SdkMcpServers,
     ) {
         let Some(request_id) = raw["request_id"].as_str().map(String::from) else {
             error!("Control request without an ID");
@@ -360,7 +369,12 @@ impl Query {
 
         let response = match parse_control_request(raw) {
             Ok(request) => {
-                let answer = Self::process_control_request(request, &can_use_tool, &hook_callbacks);
+                let answer = Self::process_control_request(
+                    request,
+                    &can_use_tool,
+                    &hook_callbacks,
+                    &sdk_mcp_servers,
+                );
                 AssertUnwindSafe(answer)
                     .catch_unwind()
                     .await
@@ -403,6 +417,7 @@ impl Query {
         request: ControlRequest,
         can_use_tool: &Option<CanUseTool>,
         hook_callbacks: &RwLock<HashMap<String, HookCallback>>,
+        sdk_mcp_servers: &SdkMcpServers,
     ) -> Result<serde_json::Value> {
         match request.request {
             ControlRequestPayload::CanUseTool {
@@ -487,14 +502,11 @@ impl Query {
 
             ControlRequestPayload::McpMessage {
                 server_name,
-                message: _,
+                message,
             } => {
-                // MCP message routing - this would be implemented with full MCP support
                 debug!("Received MCP message for server: {}", server_name);
-                Err(ClaudeSDKError::internal(format!(
-                    "MCP server '{}' not found (SDK MCP not yet implemented)",
-                    server_name
-                )))
+                let answer = sdk_mcp_servers.answer(&server_name, &message).await;
+                Ok(serde_json::json!({ "mcp_response": answer }))
             }
 
             _ => Err(ClaudeSDKError::control_protocol(
