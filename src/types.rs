@@ -317,7 +317,7 @@ pub struct PreToolUseHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "pre_tool_use_event")]
     pub hook_event_name: String,
     /// Name of the tool being used.
     pub tool_name: String,
@@ -335,7 +335,7 @@ pub struct PostToolUseHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "post_tool_use_event")]
     pub hook_event_name: String,
     /// Name of the tool that was used.
     pub tool_name: String,
@@ -355,7 +355,7 @@ pub struct PostToolUseFailureHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "post_tool_use_failure_event")]
     pub hook_event_name: String,
     /// Name of the tool that failed.
     pub tool_name: String,
@@ -377,7 +377,7 @@ pub struct UserPromptSubmitHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "user_prompt_submit_event")]
     pub hook_event_name: String,
     /// The submitted prompt.
     pub prompt: String,
@@ -390,7 +390,7 @@ pub struct StopHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "stop_event")]
     pub hook_event_name: String,
     /// Whether stop hook is active.
     pub stop_hook_active: bool,
@@ -403,7 +403,7 @@ pub struct SubagentStopHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "subagent_stop_event")]
     pub hook_event_name: String,
     /// Whether stop hook is active.
     pub stop_hook_active: bool,
@@ -435,7 +435,7 @@ pub struct PreCompactHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "pre_compact_event")]
     pub hook_event_name: String,
     /// What triggered the compaction.
     pub trigger: CompactTrigger,
@@ -451,7 +451,7 @@ pub struct NotificationHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "notification_event")]
     pub hook_event_name: String,
     /// Notification message.
     pub message: String,
@@ -469,7 +469,7 @@ pub struct SubagentStartHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "subagent_start_event")]
     pub hook_event_name: String,
     /// Agent ID.
     pub agent_id: String,
@@ -484,7 +484,7 @@ pub struct PermissionRequestHookInput {
     #[serde(flatten)]
     pub base: BaseHookInput,
     /// Hook event name.
-    #[serde(default)]
+    #[serde(default = "permission_request_event")]
     pub hook_event_name: String,
     /// Tool name requesting permission.
     pub tool_name: String,
@@ -493,6 +493,47 @@ pub struct PermissionRequestHookInput {
     /// Permission suggestions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_suggestions: Option<Vec<serde_json::Value>>,
+}
+
+// `HookInput` uses up the event name to choose its variant, so the structs restore it.
+fn pre_tool_use_event() -> String {
+    "PreToolUse".to_string()
+}
+
+fn post_tool_use_event() -> String {
+    "PostToolUse".to_string()
+}
+
+fn post_tool_use_failure_event() -> String {
+    "PostToolUseFailure".to_string()
+}
+
+fn user_prompt_submit_event() -> String {
+    "UserPromptSubmit".to_string()
+}
+
+fn stop_event() -> String {
+    "Stop".to_string()
+}
+
+fn subagent_stop_event() -> String {
+    "SubagentStop".to_string()
+}
+
+fn pre_compact_event() -> String {
+    "PreCompact".to_string()
+}
+
+fn notification_event() -> String {
+    "Notification".to_string()
+}
+
+fn subagent_start_event() -> String {
+    "SubagentStart".to_string()
+}
+
+fn permission_request_event() -> String {
+    "PermissionRequest".to_string()
 }
 
 /// Union of all hook input types.
@@ -553,7 +594,10 @@ pub struct PostToolUseHookSpecificOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub additional_context: Option<String>,
     /// Updated MCP tool output.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "updatedMCPToolOutput",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub updated_mcp_tool_output: Option<serde_json::Value>,
 }
 
@@ -1369,7 +1413,8 @@ pub struct ClaudeAgentOptions {
     pub env: HashMap<String, String>,
     /// Extra CLI arguments.
     pub extra_args: HashMap<String, Option<String>>,
-    /// Maximum buffer size for stdout.
+    /// Maximum size in bytes of one message from the CLI (default: 1 MB).
+    /// A larger message ends the session with a JSON decode error.
     pub max_buffer_size: Option<usize>,
     /// Callback for stderr output.
     pub stderr: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -1377,7 +1422,7 @@ pub struct ClaudeAgentOptions {
     pub can_use_tool: Option<CanUseTool>,
     /// Hook configurations.
     pub hooks: Option<HashMap<HookEvent, Vec<HookMatcher>>>,
-    /// User identifier.
+    /// User to run the CLI as. Not supported: setting it is a configuration error.
     pub user: Option<String>,
     /// Include partial messages in stream.
     pub include_partial_messages: bool,
@@ -1385,7 +1430,7 @@ pub struct ClaudeAgentOptions {
     pub fork_session: bool,
     /// Agent definitions.
     pub agents: Option<HashMap<String, AgentDefinition>>,
-    /// Setting sources.
+    /// Setting sources. Without any, the CLI loads no settings files.
     pub setting_sources: Option<Vec<SettingSource>>,
     /// Sandbox settings.
     pub sandbox: Option<SandboxSettings>,

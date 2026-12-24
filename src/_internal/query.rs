@@ -8,10 +8,13 @@
 //! - MCP server message routing
 //! - Control request/response lifecycle
 
+use futures::FutureExt;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::task::JoinSet;
 use tracing::{debug, error, trace, warn};
 use uuid::Uuid;
 
@@ -41,6 +44,9 @@ struct PendingRequest {
 
 /// Default timeout for CLI operations in seconds (5 minutes).
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
+
+/// How long a failed write waits for the exit code of the CLI that caused it.
+const EXIT_REPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Query handler for the control protocol.
 ///
@@ -171,13 +177,16 @@ impl Query {
         shutdown_rx: &mut mpsc::Receiver<()>,
         close_stdin_on_result: Arc<AtomicBool>,
     ) {
-        loop {
+        // Callbacks run in their own tasks, so that a slow one doesn't hold up the messages
+        let mut callbacks = JoinSet::new();
+
+        let outcome = loop {
             tokio::select! {
                 biased;
 
                 _ = shutdown_rx.recv() => {
                     debug!("Query reader received shutdown signal");
-                    break;
+                    break Ok(());
                 }
 
                 msg = stdout_rx.recv() => {
@@ -192,12 +201,12 @@ impl Query {
                                 Self::handle_control_response(raw, &pending_requests).await;
                             } else if is_control_request(&raw) {
                                 debug!("Routing control request");
-                                Self::handle_control_request(
+                                callbacks.spawn(Self::handle_control_request(
                                     raw,
-                                    &transport,
-                                    &can_use_tool,
-                                    &hook_callbacks,
-                                ).await;
+                                    Arc::clone(&transport),
+                                    can_use_tool.clone(),
+                                    Arc::clone(&hook_callbacks),
+                                ));
                             } else {
                                 // Regular message — check if it's a result
                                 let is_result = msg_type == "result";
@@ -207,7 +216,7 @@ impl Query {
                                     Ok(Some(msg)) => {
                                         if message_tx.send(Ok(msg)).await.is_err() {
                                             debug!("Message receiver dropped");
-                                            break;
+                                            break Ok(());
                                         }
                                     }
                                     Ok(None) => {
@@ -216,7 +225,7 @@ impl Query {
                                     Err(e) => {
                                         warn!("Failed to parse message: {}", e);
                                         if message_tx.send(Err(e)).await.is_err() {
-                                            break;
+                                            break Ok(());
                                         }
                                     }
                                 }
@@ -231,21 +240,79 @@ impl Query {
                                 }
                             }
                         }
-                        Some(Err(e)) => {
-                            error!("Error reading from transport: {}", e);
-                            let _ = message_tx.send(Err(e)).await;
-                            break;
-                        }
+                        Some(Err(e)) => break Err(e),
                         None => {
                             debug!("Transport stream ended");
-                            break;
+                            break Self::wait_for_exit(&transport, shutdown_rx).await;
                         }
                     }
                 }
+
+                Some(_) = callbacks.join_next(), if !callbacks.is_empty() => {}
             }
+        };
+
+        Self::fail_pending_requests(&pending_requests, outcome.as_ref().err()).await;
+        if let Err(e) = outcome {
+            error!("Error reading from transport: {}", e);
+            let _ = message_tx.send(Err(e)).await;
+        }
+        drop(message_tx);
+
+        // Callbacks may still finish their work, until the query is stopped
+        tokio::select! {
+            _ = shutdown_rx.recv() => {}
+            _ = async { while callbacks.join_next().await.is_some() {} } => {}
         }
 
         debug!("Query reader task finished");
+    }
+
+    /// Wait for the CLI to exit after its output has ended, and fail if it exits with an error.
+    async fn wait_for_exit(
+        transport: &Mutex<SubprocessTransport>,
+        shutdown_rx: &mut mpsc::Receiver<()>,
+    ) -> Result<()> {
+        let Some(mut process) = transport.lock().await.take_process() else {
+            return Ok(());
+        };
+
+        let status = tokio::select! {
+            status = process.wait() => status,
+            _ = shutdown_rx.recv() => {
+                transport.lock().await.restore_process(process);
+                return Ok(());
+            }
+        };
+
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(ClaudeSDKError::process(
+                status.code(),
+                format!("Command failed with {}", status),
+            )),
+            Err(e) => Err(ClaudeSDKError::cli_connection_with_source(
+                "Failed to wait for the CLI to exit",
+                e,
+            )),
+        }
+    }
+
+    /// Fail the requests that will get no answer any more.
+    async fn fail_pending_requests(
+        pending_requests: &RwLock<HashMap<String, PendingRequest>>,
+        cause: Option<&ClaudeSDKError>,
+    ) {
+        for (_, request) in pending_requests.write().await.drain() {
+            let error = match cause {
+                Some(ClaudeSDKError::Process {
+                    exit_code, message, ..
+                }) => ClaudeSDKError::process(*exit_code, message),
+                Some(e) => ClaudeSDKError::cli_connection(e.to_string()),
+                None => ClaudeSDKError::cli_connection("The CLI ended without answering"),
+            };
+            let _ = request.sender.send(Err(error));
+        }
     }
 
     /// Handle a control response from the CLI.
@@ -282,20 +349,28 @@ impl Query {
     /// Handle a control request from the CLI.
     async fn handle_control_request(
         raw: serde_json::Value,
-        transport: &Arc<Mutex<SubprocessTransport>>,
-        can_use_tool: &Option<CanUseTool>,
-        hook_callbacks: &RwLock<HashMap<String, HookCallback>>,
+        transport: Arc<Mutex<SubprocessTransport>>,
+        can_use_tool: Option<CanUseTool>,
+        hook_callbacks: Arc<RwLock<HashMap<String, HookCallback>>>,
     ) {
-        let request = match parse_control_request(raw.clone()) {
-            Ok(r) => r,
-            Err(e) => {
-                error!("Failed to parse control request: {}", e);
-                return;
-            }
+        let Some(request_id) = raw["request_id"].as_str().map(String::from) else {
+            error!("Control request without an ID");
+            return;
         };
 
-        let request_id = request.request_id.clone();
-        let response = Self::process_control_request(request, can_use_tool, hook_callbacks).await;
+        let response = match parse_control_request(raw) {
+            Ok(request) => {
+                let answer = Self::process_control_request(request, &can_use_tool, &hook_callbacks);
+                AssertUnwindSafe(answer)
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err(ClaudeSDKError::internal("The callback panicked")))
+            }
+            Err(e) => {
+                error!("Failed to parse control request: {}", e);
+                Err(e)
+            }
+        };
 
         // Send response back to CLI
         let response_msg = match response {
@@ -347,7 +422,11 @@ impl Query {
                             .unwrap_or_default(),
                     };
 
-                    let result = callback(tool_name, input, context).await;
+                    let mut result = callback(tool_name, input.clone(), context).await;
+                    if let PermissionResult::Allow(ref mut allow) = result {
+                        // The CLI runs the tool with this input, so it can't be left out
+                        allow.updated_input.get_or_insert(input);
+                    }
                     serde_json::to_value(result).map_err(|e| {
                         ClaudeSDKError::internal(format!(
                             "Failed to serialize PermissionResult: {}",
@@ -355,8 +434,9 @@ impl Query {
                         ))
                     })
                 } else {
-                    // No callback - default to allow
-                    Ok(serde_json::json!({"behavior": "allow"}))
+                    Err(ClaudeSDKError::control_protocol(
+                        "canUseTool callback is not provided",
+                    ))
                 }
             }
 
@@ -392,8 +472,10 @@ impl Query {
 
                     Ok(output_value)
                 } else {
-                    warn!("Unknown hook callback ID: {}", callback_id);
-                    Ok(serde_json::json!({}))
+                    Err(ClaudeSDKError::control_protocol(format!(
+                        "No hook callback found for ID: {}",
+                        callback_id
+                    )))
                 }
             }
 
@@ -415,10 +497,9 @@ impl Query {
                 )))
             }
 
-            _ => {
-                warn!("Unhandled control request type");
-                Ok(serde_json::Value::Null)
-            }
+            _ => Err(ClaudeSDKError::control_protocol(
+                "Unsupported control request subtype",
+            )),
         }
     }
 
@@ -443,9 +524,20 @@ impl Query {
         }
 
         // Send request
-        {
-            let transport = self.transport.lock().await;
-            transport.write(&request.to_string()).await?;
+        let sent = self
+            .transport
+            .lock()
+            .await
+            .write(&request.to_string())
+            .await;
+        if let Err(e) = sent {
+            // If the write failed because the CLI crashed, its exit code says more
+            let reported = tokio::time::timeout(EXIT_REPORT_TIMEOUT, rx).await;
+            self.pending_requests.write().await.remove(&request_id);
+            return match reported {
+                Ok(Ok(Err(exit @ ClaudeSDKError::Process { .. }))) => Err(exit),
+                _ => Err(e),
+            };
         }
 
         // Wait for response with timeout (use configured timeout, or no timeout if 0)
@@ -536,10 +628,10 @@ impl Query {
                     callbacks.insert(callback_id, callback.clone());
                 }
 
-                if !callback_ids.is_empty() {
-                    matcher_config
-                        .insert("callbackIds".to_string(), serde_json::json!(callback_ids));
-                }
+                matcher_config.insert(
+                    "hookCallbackIds".to_string(),
+                    serde_json::json!(callback_ids),
+                );
 
                 event_config.push(serde_json::Value::Object(matcher_config));
             }

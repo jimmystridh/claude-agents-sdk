@@ -464,6 +464,73 @@ fn test_subagent_stop_hook_input_new_fields() {
 }
 
 #[test]
+fn test_hook_input_keeps_its_event_name() {
+    for event in [
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "UserPromptSubmit",
+        "Stop",
+        "SubagentStop",
+        "PreCompact",
+        "Notification",
+        "SubagentStart",
+        "PermissionRequest",
+    ] {
+        let input: HookInput = serde_json::from_value(serde_json::json!({
+            "hook_event_name": event,
+            "session_id": "sess_1",
+            "transcript_path": "/tmp/t",
+            "cwd": "/test",
+            "tool_name": "Read",
+            "tool_input": {},
+            "tool_response": {},
+            "tool_use_id": "tu_1",
+            "error": "failed",
+            "prompt": "Hello",
+            "stop_hook_active": false,
+            "trigger": "auto",
+            "message": "Done",
+            "notification_type": "info",
+            "agent_id": "agent_1",
+            "agent_type": "review"
+        }))
+        .unwrap();
+
+        let name = match input {
+            HookInput::PreToolUse(i) => i.hook_event_name,
+            HookInput::PostToolUse(i) => i.hook_event_name,
+            HookInput::PostToolUseFailure(i) => i.hook_event_name,
+            HookInput::UserPromptSubmit(i) => i.hook_event_name,
+            HookInput::Stop(i) => i.hook_event_name,
+            HookInput::SubagentStop(i) => i.hook_event_name,
+            HookInput::PreCompact(i) => i.hook_event_name,
+            HookInput::Notification(i) => i.hook_event_name,
+            HookInput::SubagentStart(i) => i.hook_event_name,
+            HookInput::PermissionRequest(i) => i.hook_event_name,
+        };
+        assert_eq!(name, event);
+    }
+}
+
+#[test]
+fn test_updated_mcp_tool_output_wire_name() {
+    let output = claude_agents_sdk::PostToolUseHookSpecificOutput {
+        hook_event_name: "PostToolUse".to_string(),
+        updated_mcp_tool_output: Some(serde_json::json!("replaced")),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        serde_json::to_value(output).unwrap(),
+        serde_json::json!({
+            "hookEventName": "PostToolUse",
+            "updatedMCPToolOutput": "replaced"
+        })
+    );
+}
+
+#[test]
 fn test_pre_tool_use_hook_input_tool_use_id() {
     let json = serde_json::json!({
         "hook_event_name": "PreToolUse",
