@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `tool!` uses the doc comment as the description and declares the type of each argument. It called all of them strings and replaced an argument that didn't parse by its default. `Option` arguments aren't required.
 - A permission request is refused when there is no `can_use_tool` callback. It was allowed.
 - `can_use_tool` makes the CLI ask (`--permission-prompt-tool stdio`), and an allowed tool gets its input back. `permission_prompt_tool_name` and `plugins` were ignored.
 - Hooks are registered under `hookCallbackIds`, so that the CLI calls them. Their input keeps its `hook_event_name`, and `updated_mcp_tool_output` is sent as `updatedMCPToolOutput`.

@@ -205,6 +205,32 @@ impl ToolInputSchema {
         self.required.push(name.into());
         self
     }
+
+    /// Add an argument of the [`tool!`](crate::tool) macro. A type that isn't known here
+    /// accepts any value, so that parsing it decides.
+    #[doc(hidden)]
+    pub fn rust_argument(mut self, name: &str, rust_type: &str) -> Self {
+        let rust_type = rust_type.replace(' ', "");
+        let optional = rust_type
+            .strip_prefix("Option<")
+            .and_then(|inner| inner.strip_suffix('>'));
+
+        let schema = match optional.unwrap_or(&rust_type) {
+            "String" => serde_json::json!({"type": "string"}),
+            "bool" => serde_json::json!({"type": "boolean"}),
+            "f32" | "f64" => serde_json::json!({"type": "number"}),
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
+            | "u128" | "usize" => serde_json::json!({"type": "integer"}),
+            list if list.starts_with("Vec<") => serde_json::json!({"type": "array"}),
+            _ => serde_json::json!({}),
+        };
+
+        self.properties.insert(name.to_string(), schema);
+        if optional.is_none() {
+            self.required.push(name.to_string());
+        }
+        self
+    }
 }
 
 /// Type alias for tool handler functions.
@@ -327,22 +353,26 @@ pub fn create_sdk_mcp_server(
 
 /// Macro for defining tools with a simpler syntax.
 ///
+/// The doc comment becomes the description that Claude sees. Arguments are required unless
+/// their type is an `Option`.
+///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust
 /// use claude_agents_sdk::tool;
 ///
-/// tool! {
+/// let add = tool! {
 ///     /// Add two numbers together.
 ///     fn add(a: f64, b: f64) -> ToolResult {
 ///         ToolResult::text(format!("{}", a + b))
 ///     }
-/// }
+/// };
+/// assert_eq!(add.description, "Add two numbers together.");
 /// ```
 #[macro_export]
 macro_rules! tool {
     (
-        $(#[$meta:meta])*
+        $(#[doc = $doc:literal])*
         fn $name:ident($($arg:ident: $type:ty),*) -> $ret:ty $body:block
     ) => {
         {
@@ -350,19 +380,33 @@ macro_rules! tool {
 
             let mut schema = ToolInputSchema::object();
             $(
-                schema = schema.string_property(stringify!($arg), "");
-                schema = schema.required_property(stringify!($arg));
+                schema = schema.rust_argument(stringify!($arg), stringify!($type));
             )*
+
+            let doc_lines: &[&str] = &[$($doc),*];
+            let description: Vec<&str> = doc_lines
+                .iter()
+                .map(|line| line.strip_prefix(' ').unwrap_or(line))
+                .collect();
 
             SdkMcpTool::new(
                 stringify!($name),
-                "",
+                description.join("\n"),
                 schema,
                 |input: serde_json::Value| async move {
                     $(
-                        let $arg: $type = serde_json::from_value(
+                        let $arg: $type = match serde_json::from_value(
                             input.get(stringify!($arg)).cloned().unwrap_or_default()
-                        ).unwrap_or_default();
+                        ) {
+                            Ok(value) => value,
+                            Err(e) => {
+                                return ToolResult::error(format!(
+                                    "Invalid argument '{}': {}",
+                                    stringify!($arg),
+                                    e
+                                ))
+                            }
+                        };
                     )*
                     $body
                 },

@@ -503,3 +503,63 @@ async fn test_tool_with_complex_output() {
     let result = (tool.handler)(json!({})).await;
     assert_eq!(result.content.len(), 3);
 }
+
+// ============================================================================
+// tool! macro
+// ============================================================================
+
+#[tokio::test]
+async fn test_tool_macro_declares_the_types_of_its_arguments() {
+    let tool = claude_agents_sdk::tool! {
+        /// Repeat a text.
+        ///
+        /// The numbers are added up first.
+        fn repeat(text: String, a: u32, b: f64, loud: bool, tags: Vec<String>, end: Option<String>) -> ToolResult {
+            let text = text.repeat(a as usize + b as usize) + &tags.concat() + &end.unwrap_or_default();
+            ToolResult::text(if loud { text.to_uppercase() } else { text })
+        }
+    };
+
+    assert_eq!(tool.name, "repeat");
+    assert_eq!(
+        tool.description,
+        "Repeat a text.\n\nThe numbers are added up first."
+    );
+    assert_eq!(
+        json!(tool.input_schema.properties),
+        json!({
+            "text": {"type": "string"},
+            "a": {"type": "integer"},
+            "b": {"type": "number"},
+            "loud": {"type": "boolean"},
+            "tags": {"type": "array"},
+            "end": {"type": "string"},
+        })
+    );
+    assert_eq!(
+        tool.input_schema.required,
+        ["text", "a", "b", "loud", "tags"]
+    );
+
+    let input = json!({"text": "ab", "a": 1, "b": 1.0, "loud": true, "tags": ["c", "d"]});
+    let result = (tool.handler)(input).await;
+    assert_eq!(
+        json!(result.content),
+        json!([{"type": "text", "text": "ABABCD"}])
+    );
+}
+
+#[tokio::test]
+async fn test_tool_macro_refuses_arguments_that_dont_parse() {
+    let tool = claude_agents_sdk::tool! {
+        fn double(count: u8) -> ToolResult { ToolResult::text((count * 2).to_string()) }
+    };
+
+    let result = (tool.handler)(json!({"count": 300})).await;
+
+    assert_eq!(result.is_error, Some(true));
+    let ToolContent::Text { text } = &result.content[0] else {
+        panic!("Expected text");
+    };
+    assert!(text.starts_with("Invalid argument 'count': "), "{text}");
+}
