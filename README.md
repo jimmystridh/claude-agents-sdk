@@ -21,7 +21,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-claude-agents-sdk = "0.1"
+claude-agents-sdk = "0.2"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 ```

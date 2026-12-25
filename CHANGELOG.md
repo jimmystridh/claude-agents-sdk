@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+This version has breaking changes, listed under Changed. The most important fix: a tool that nobody approved is no longer allowed.
+
 ### Added
 
 - `UserMessage::tool_use_result` holds the details of a tool's result, such as the file that an edit changed.
@@ -15,7 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `tool!` uses the doc comment as the description and declares the type of each argument. It called all of them strings and replaced an argument that didn't parse by its default. `Option` arguments aren't required.
-
 - A permission request is refused when there is no `can_use_tool` callback. It was allowed.
 - `can_use_tool` makes the CLI ask (`--permission-prompt-tool stdio`), and an allowed tool gets its input back. `permission_prompt_tool_name` and `plugins` were ignored.
 - Hooks are registered under `hookCallbackIds`, so that the CLI calls them. Their input keeps its `hook_event_name`, and `updated_mcp_tool_output` is sent as `updatedMCPToolOutput`.
@@ -37,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages over 1 MB are an error unless `max_buffer_size` is raised.
 - Callbacks can run at the same time as each other.
 - Setting `user` is a configuration error. The CLI has no flag for it.
+- `UserMessage` and `McpSdkServerConfig` have a new field, and with the `mcp` feature `McpServerConfig` has a new variant. Code that builds or matches them in full has to be adapted.
+- `tool!` accepts only doc comments as attributes.
+- Rust 1.85 or later is required. It was 1.75.
 
 ## [0.1.7] - 2026-02-22
 
@@ -131,7 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Builder pattern for `ClaudeAgentOptions`
 - Support for all Claude CLI options (model, system prompt, permissions, etc.)
 
-[Unreleased]: https://github.com/jimmystridh/claude-agents-sdk/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/jimmystridh/claude-agents-sdk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jimmystridh/claude-agents-sdk/compare/v0.1.7...v0.2.0
 [0.1.7]: https://github.com/jimmystridh/claude-agents-sdk/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jimmystridh/claude-agents-sdk/compare/v0.1.3...v0.1.6
 [0.1.3]: https://github.com/jimmystridh/claude-agents-sdk/compare/v0.1.2...v0.1.3

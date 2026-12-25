@@ -16,7 +16,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! claude-agents-sdk = { version = "0.1", features = ["mcp"] }
+//! claude-agents-sdk = { version = "0.2", features = ["mcp"] }
 //! ```
 
 use std::collections::HashMap;
