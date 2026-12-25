@@ -63,6 +63,7 @@ fn parse_user_message(raw: serde_json::Value) -> Result<Message> {
             .get("parent_tool_use_id")
             .and_then(|v| v.as_str())
             .map(String::from),
+        tool_use_result: raw.get("tool_use_result").filter(|v| !v.is_null()).cloned(),
     }))
 }
 
@@ -88,11 +89,7 @@ fn parse_assistant_message(raw: serde_json::Value) -> Result<Message> {
 
     let content = parse_content_blocks(content_arr)?;
 
-    let model = message_obj
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let model = required(&raw, "assistant message", &["message.model"], text)?;
 
     let error = raw.get("error").and_then(|v| v.as_str()).map(|s| match s {
         "authentication_failed" => AssistantMessageError::AuthenticationFailed,
@@ -116,11 +113,7 @@ fn parse_assistant_message(raw: serde_json::Value) -> Result<Message> {
 
 /// Parse a system message.
 fn parse_system_message(raw: serde_json::Value) -> Result<Message> {
-    let subtype = raw
-        .get("subtype")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let subtype = required(&raw, "system message", &["subtype"], text)?;
 
     // The CLI sends the fields next to "type" and "subtype", so the data is the whole message
     let data = raw.get("data").cloned().unwrap_or(raw);
@@ -130,42 +123,23 @@ fn parse_system_message(raw: serde_json::Value) -> Result<Message> {
 
 /// Parse a result message.
 fn parse_result_message(raw: serde_json::Value) -> Result<Message> {
-    let subtype = raw
-        .get("subtype")
-        .and_then(|v| v.as_str())
-        .unwrap_or("success")
-        .to_string();
-
-    let duration_ms = raw
-        .get("duration_ms")
-        .or_else(|| raw.get("durationMs"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-
-    let duration_api_ms = raw
-        .get("duration_api_ms")
-        .or_else(|| raw.get("durationApiMs"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-
-    let is_error = raw
-        .get("is_error")
-        .or_else(|| raw.get("isError"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let num_turns = raw
-        .get("num_turns")
-        .or_else(|| raw.get("numTurns"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-
-    let session_id = raw
-        .get("session_id")
-        .or_else(|| raw.get("sessionId"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    const KIND: &str = "result message";
+    let subtype = required(&raw, KIND, &["subtype"], text)?;
+    let duration_ms = required(&raw, KIND, &["duration_ms", "durationMs"], whole_number)?;
+    let duration_api_ms = required(
+        &raw,
+        KIND,
+        &["duration_api_ms", "durationApiMs"],
+        whole_number,
+    )?;
+    let is_error = required(
+        &raw,
+        KIND,
+        &["is_error", "isError"],
+        serde_json::Value::as_bool,
+    )?;
+    let num_turns = required(&raw, KIND, &["num_turns", "numTurns"], whole_number)? as u32;
+    let session_id = required(&raw, KIND, &["session_id", "sessionId"], text)?;
 
     let total_cost_usd = raw
         .get("total_cost_usd")
@@ -195,20 +169,10 @@ fn parse_result_message(raw: serde_json::Value) -> Result<Message> {
 
 /// Parse a stream event.
 fn parse_stream_event(raw: serde_json::Value) -> Result<Message> {
-    let uuid = raw
-        .get("uuid")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let session_id = raw
-        .get("session_id")
-        .or_else(|| raw.get("sessionId"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let event = raw.get("event").cloned().unwrap_or(serde_json::Value::Null);
+    const KIND: &str = "stream_event message";
+    let uuid = required(&raw, KIND, &["uuid"], text)?;
+    let session_id = required(&raw, KIND, &["session_id", "sessionId"], text)?;
+    let event = required(&raw, KIND, &["event"], any)?;
 
     let parent_tool_use_id = raw
         .get("parent_tool_use_id")
@@ -238,67 +202,65 @@ fn parse_content_block(raw: &serde_json::Value) -> Result<Option<ContentBlock>> 
     })?;
 
     match block_type {
-        "text" => {
-            let text = raw
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            Ok(Some(ContentBlock::Text(TextBlock { text })))
-        }
-        "thinking" => {
-            let thinking = raw
-                .get("thinking")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let signature = raw
-                .get("signature")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            Ok(Some(ContentBlock::Thinking(ThinkingBlock {
-                thinking,
-                signature,
-            })))
-        }
-        "tool_use" => {
-            let id = raw
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let name = raw
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let input = raw.get("input").cloned().unwrap_or(serde_json::Value::Null);
-            Ok(Some(ContentBlock::ToolUse(ToolUseBlock {
-                id,
-                name,
-                input,
-            })))
-        }
-        "tool_result" => {
-            let tool_use_id = raw
-                .get("tool_use_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let content = raw.get("content").cloned();
-            let is_error = raw.get("is_error").and_then(|v| v.as_bool());
-            Ok(Some(ContentBlock::ToolResult(ToolResultBlock {
-                tool_use_id,
-                content,
-                is_error,
-            })))
-        }
+        "text" => Ok(Some(ContentBlock::Text(TextBlock {
+            text: required(raw, "text block", &["text"], text)?,
+        }))),
+        "thinking" => Ok(Some(ContentBlock::Thinking(ThinkingBlock {
+            thinking: required(raw, "thinking block", &["thinking"], text)?,
+            signature: required(raw, "thinking block", &["signature"], text)?,
+        }))),
+        "tool_use" => Ok(Some(ContentBlock::ToolUse(ToolUseBlock {
+            id: required(raw, "tool_use block", &["id"], text)?,
+            name: required(raw, "tool_use block", &["name"], text)?,
+            input: required(raw, "tool_use block", &["input"], any)?,
+        }))),
+        "tool_result" => Ok(Some(ContentBlock::ToolResult(ToolResultBlock {
+            tool_use_id: required(raw, "tool_result block", &["tool_use_id"], text)?,
+            content: raw.get("content").cloned(),
+            is_error: raw.get("is_error").and_then(|v| v.as_bool()),
+        }))),
         other => {
             debug!("Skipping unknown content block type: {}", other);
             Ok(None)
         }
     }
+}
+
+/// Read a field that must be there. It can have several names, and a dot leads into an object.
+fn required<T>(
+    raw: &serde_json::Value,
+    kind: &str,
+    names: &[&str],
+    read: impl FnOnce(&serde_json::Value) -> Option<T>,
+) -> Result<T> {
+    let field = names
+        .iter()
+        .find_map(|name| name.split('.').try_fold(raw, |object, key| object.get(key)));
+    field.and_then(read).ok_or_else(|| {
+        let problem = match field {
+            Some(_) => "Invalid",
+            None => "Missing required",
+        };
+        ClaudeSDKError::message_parse_with_raw(
+            format!("{} field in {}: '{}'", problem, kind, names[0]),
+            raw.clone(),
+        )
+    })
+}
+
+fn text(value: &serde_json::Value) -> Option<String> {
+    value.as_str().map(String::from)
+}
+
+fn any(value: &serde_json::Value) -> Option<serde_json::Value> {
+    Some(value.clone())
+}
+
+/// A number without its fraction, as JSON doesn't tell integers and floats apart.
+fn whole_number(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_f64().map(|number| number as u64))
 }
 
 /// Check if a raw JSON value is a control request.
@@ -655,27 +617,11 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_result_with_defaults() {
-        // Minimal result message - all optional fields should default
-        let raw = serde_json::json!({
-            "type": "result"
-        });
-        let msg = parse_message(raw).unwrap().unwrap();
-        if let Message::Result(r) = msg {
-            assert_eq!(r.subtype, "success");
-            assert_eq!(r.duration_ms, 0);
-            assert!(!r.is_error);
-            assert_eq!(r.num_turns, 0);
-        } else {
-            panic!("Expected result message");
-        }
-    }
-
-    #[test]
     fn test_parse_result_with_camel_case_fields() {
         // Test that both snake_case and camelCase are accepted
         let raw = serde_json::json!({
             "type": "result",
+            "subtype": "success",
             "durationMs": 1000,
             "durationApiMs": 500,
             "isError": false,
@@ -692,20 +638,6 @@ mod tests {
             assert_eq!(r.total_cost_usd, Some(0.01));
         } else {
             panic!("Expected result message");
-        }
-    }
-
-    #[test]
-    fn test_parse_system_message_with_defaults() {
-        let raw = serde_json::json!({
-            "type": "system"
-        });
-        let msg = parse_message(raw).unwrap().unwrap();
-        if let Message::System(s) = msg {
-            assert_eq!(s.subtype, "unknown");
-            assert_eq!(s.data, serde_json::json!({"type": "system"}));
-        } else {
-            panic!("Expected system message");
         }
     }
 

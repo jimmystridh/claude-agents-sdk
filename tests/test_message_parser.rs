@@ -2,7 +2,7 @@
 
 use claude_agents_sdk::_internal::message_parser::*;
 use claude_agents_sdk::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn test_parse_user_message_text() {
@@ -61,6 +61,75 @@ fn test_parse_user_message_with_content_blocks() {
             }
             _ => panic!("Expected blocks"),
         },
+        _ => panic!("Expected user message"),
+    }
+}
+
+#[test]
+fn test_parse_user_message_with_tool_use_result() {
+    let tool_use_result = json!({
+        "filePath": "/path/to/file.py",
+        "oldString": "old code",
+        "newString": "new code",
+        "structuredPatch": [
+            {
+                "oldStart": 33,
+                "oldLines": 7,
+                "newStart": 33,
+                "newLines": 7
+            }
+        ]
+    });
+    let raw = json!({
+        "type": "user",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_vrtx_123",
+                    "content": "The file has been updated."
+                }
+            ]
+        },
+        "uuid": "msg-abc123",
+        "tool_use_result": tool_use_result
+    });
+
+    let msg = parse_message(raw).unwrap().unwrap();
+    match msg {
+        Message::User(user) => {
+            assert_eq!(user.uuid.as_deref(), Some("msg-abc123"));
+            let tool_use_result = user.tool_use_result.expect("tool_use_result should exist");
+            assert_eq!(tool_use_result["filePath"], "/path/to/file.py");
+            assert_eq!(tool_use_result["oldString"], "old code");
+            assert_eq!(tool_use_result["newString"], "new code");
+            assert_eq!(tool_use_result["structuredPatch"][0]["oldStart"], 33);
+        }
+        _ => panic!("Expected user message"),
+    }
+}
+
+#[test]
+fn test_parse_user_message_with_string_content_and_tool_use_result() {
+    let raw = json!({
+        "type": "user",
+        "message": {
+            "content": "Simple string content"
+        },
+        "tool_use_result": {
+            "filePath": "/path/to/file.py",
+            "userModified": true
+        }
+    });
+
+    let msg = parse_message(raw).unwrap().unwrap();
+    match msg {
+        Message::User(user) => {
+            assert_eq!(user.text(), Some("Simple string content"));
+            let tool_use_result = user.tool_use_result.expect("tool_use_result should exist");
+            assert_eq!(tool_use_result["filePath"], "/path/to/file.py");
+            assert_eq!(tool_use_result["userModified"], true);
+        }
         _ => panic!("Expected user message"),
     }
 }
@@ -176,7 +245,8 @@ fn test_parse_system_message() {
     let raw = json!({
         "type": "system",
         "subtype": "init",
-        "data": {"session_id": "sess_123"}
+        "session_id": "sess_123",
+        "agents": ["test-agent"]
     });
 
     let msg = parse_message(raw).unwrap().unwrap();
@@ -513,4 +583,138 @@ fn test_parse_mixed_known_and_unknown_content_blocks() {
         }
         _ => panic!("Expected assistant message"),
     }
+}
+
+// ============================================================================
+// Required fields
+// ============================================================================
+
+/// One complete message of each kind, and where the fields of that kind are.
+fn complete_messages() -> Vec<(&'static str, &'static str, Value)> {
+    let block_in = |message_type: &str, block: Value| json!({"type": message_type, "message": {"model": "claude", "content": [block]}});
+    let block = "/message/content/0";
+    vec![
+        (
+            "system message",
+            "",
+            json!({"type": "system", "subtype": "init"}),
+        ),
+        (
+            "result message",
+            "",
+            json!({
+                "type": "result", "subtype": "success", "duration_ms": 1, "duration_api_ms": 1,
+                "is_error": false, "num_turns": 1, "session_id": "s"
+            }),
+        ),
+        (
+            "stream_event message",
+            "",
+            json!({"type": "stream_event", "uuid": "u", "session_id": "s", "event": {}}),
+        ),
+        (
+            "text block",
+            block,
+            block_in("assistant", json!({"type": "text", "text": "Hi"})),
+        ),
+        (
+            "thinking block",
+            block,
+            block_in(
+                "assistant",
+                json!({"type": "thinking", "thinking": "Hm", "signature": ""}),
+            ),
+        ),
+        (
+            "tool_use block",
+            block,
+            block_in(
+                "assistant",
+                json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {}}),
+            ),
+        ),
+        (
+            "tool_result block",
+            block,
+            block_in("user", json!({"type": "tool_result", "tool_use_id": "t"})),
+        ),
+    ]
+}
+
+#[test]
+fn test_every_required_field_is_reported_when_it_is_missing() {
+    let mut checked = Vec::new();
+    for (kind, place, complete) in complete_messages() {
+        parse_message(complete.clone()).unwrap().unwrap();
+
+        let fields = complete.pointer(place).unwrap().as_object().unwrap();
+        for field in fields.keys().filter(|field| *field != "type") {
+            let mut incomplete = complete.clone();
+            let holder = incomplete.pointer_mut(place).unwrap();
+            holder.as_object_mut().unwrap().remove(field);
+
+            let error = parse_message(incomplete).unwrap_err().to_string();
+
+            let expected = format!("Missing required field in {kind}: '{field}'");
+            assert!(error.contains(&expected), "{error}");
+            checked.push(format!("{kind} {field}"));
+        }
+    }
+    assert_eq!(checked.len(), 17, "{checked:?}");
+}
+
+#[test]
+fn test_missing_model_is_reported() {
+    let raw = json!({"type": "assistant", "message": {"content": []}});
+
+    let error = parse_message(raw.clone()).unwrap_err();
+
+    let ClaudeSDKError::MessageParse {
+        message,
+        raw_message,
+    } = error
+    else {
+        panic!("Expected a parse error, got: {error}");
+    };
+    assert_eq!(
+        message,
+        "Missing required field in assistant message: 'message.model'"
+    );
+    assert_eq!(raw_message, Some(raw));
+}
+
+#[test]
+fn test_field_of_the_wrong_type_is_not_called_missing() {
+    let raw = json!({"type": "system", "subtype": 5});
+
+    let error = parse_message(raw).unwrap_err().to_string();
+
+    assert!(
+        error.contains("Invalid field in system message: 'subtype'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn test_fractional_durations_are_accepted() {
+    let raw = json!({
+        "type": "result", "subtype": "success", "duration_ms": 12.7, "duration_api_ms": 3.0,
+        "is_error": false, "num_turns": 1, "session_id": "s"
+    });
+
+    let message = parse_message(raw).unwrap().unwrap();
+
+    let result = message.as_result().unwrap();
+    assert_eq!((result.duration_ms, result.duration_api_ms), (12, 3));
+}
+
+#[test]
+fn test_null_tool_use_result_counts_as_absent() {
+    let raw = json!({"type": "user", "message": {"content": "Hi"}, "tool_use_result": null});
+
+    let Message::User(user) = parse_message(raw).unwrap().unwrap() else {
+        panic!("Expected user message");
+    };
+
+    assert!(user.tool_use_result.is_none());
 }
