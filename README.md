@@ -65,7 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Streaming Client
 
 ```rust
-use claude_agents_sdk::{ClaudeClient, ClaudeAgentOptions};
+use claude_agents_sdk::ClaudeClient;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
