@@ -349,6 +349,29 @@ async fn test_result_is_kept_when_the_cli_then_exits_with_an_error() {
     assert!(result.is_error);
 }
 
+#[tokio::test]
+async fn test_result_without_is_error_doesnt_count_as_a_success() {
+    let script = r#"
+        answer_initialize; read -r prompt
+        say '{"type":"result","subtype":"success","duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"s"}'
+        cat > /dev/null"#;
+    let options =
+        || options_for(script).with_can_use_tool(|_, _, _| async { PermissionResult::allow() });
+
+    let one_shot = before_deadline(query_result("Hello", Some(options()))).await;
+    let conversation = before_deadline(async {
+        let mut client = ClaudeClient::new(Some(options()));
+        client.connect().await.unwrap();
+        client.query("Hello").await.unwrap();
+        client.receive_response().await
+    })
+    .await;
+
+    for error in [one_shot.unwrap_err(), conversation.unwrap_err()] {
+        assert!(error.to_string().contains("'is_error'"), "{error}");
+    }
+}
+
 // ============================================================================
 // Transport
 // ============================================================================

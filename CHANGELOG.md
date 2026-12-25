@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A message or content block without a required field is an error, as in the Python SDK. The field was replaced by a default, so that a result without `is_error` counted as a success.
 - Without `setting_sources`, the CLI loads no settings files, as in Python SDK 0.1.39.
 - Messages over 1 MB are an error unless `max_buffer_size` is raised.
 - Callbacks can run at the same time as each other.

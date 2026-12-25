@@ -58,7 +58,8 @@ proptest! {
             "message": {
                 "content": [
                     {"type": "text", "text": text.clone()}
-                ]
+                ],
+                "model": "claude-sonnet-4-5"
             }
         });
 
@@ -86,7 +87,8 @@ proptest! {
                         "name": tool_name.clone(),
                         "input": {"key": "value"}
                     }
-                ]
+                ],
+                "model": "claude-sonnet-4-5"
             }
         });
 
