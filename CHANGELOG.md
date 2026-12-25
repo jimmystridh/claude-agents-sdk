@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `UserMessage::tool_use_result` holds the details of a tool's result, such as the file that an edit changed.
 - Claude can call tools that run in-process (`mcp` feature): put the server from `create_sdk_mcp_server` into `mcp_servers` as `McpServerConfig::Sdk`. `McpSdkServerConfig` has a new field `tools`.
 
 ### Fixed

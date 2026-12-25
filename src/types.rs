@@ -1067,6 +1067,10 @@ pub struct UserMessage {
     /// Parent tool use ID if this is a tool result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_tool_use_id: Option<String>,
+    /// Details about the result of the tool, such as the file that an edit changed.
+    /// Its form depends on the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_result: Option<serde_json::Value>,
 }
 
 /// User message content can be a string or content blocks.

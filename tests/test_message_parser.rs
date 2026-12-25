@@ -66,6 +66,75 @@ fn test_parse_user_message_with_content_blocks() {
 }
 
 #[test]
+fn test_parse_user_message_with_tool_use_result() {
+    let tool_use_result = json!({
+        "filePath": "/path/to/file.py",
+        "oldString": "old code",
+        "newString": "new code",
+        "structuredPatch": [
+            {
+                "oldStart": 33,
+                "oldLines": 7,
+                "newStart": 33,
+                "newLines": 7
+            }
+        ]
+    });
+    let raw = json!({
+        "type": "user",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_vrtx_123",
+                    "content": "The file has been updated."
+                }
+            ]
+        },
+        "uuid": "msg-abc123",
+        "tool_use_result": tool_use_result
+    });
+
+    let msg = parse_message(raw).unwrap().unwrap();
+    match msg {
+        Message::User(user) => {
+            assert_eq!(user.uuid.as_deref(), Some("msg-abc123"));
+            let tool_use_result = user.tool_use_result.expect("tool_use_result should exist");
+            assert_eq!(tool_use_result["filePath"], "/path/to/file.py");
+            assert_eq!(tool_use_result["oldString"], "old code");
+            assert_eq!(tool_use_result["newString"], "new code");
+            assert_eq!(tool_use_result["structuredPatch"][0]["oldStart"], 33);
+        }
+        _ => panic!("Expected user message"),
+    }
+}
+
+#[test]
+fn test_parse_user_message_with_string_content_and_tool_use_result() {
+    let raw = json!({
+        "type": "user",
+        "message": {
+            "content": "Simple string content"
+        },
+        "tool_use_result": {
+            "filePath": "/path/to/file.py",
+            "userModified": true
+        }
+    });
+
+    let msg = parse_message(raw).unwrap().unwrap();
+    match msg {
+        Message::User(user) => {
+            assert_eq!(user.text(), Some("Simple string content"));
+            let tool_use_result = user.tool_use_result.expect("tool_use_result should exist");
+            assert_eq!(tool_use_result["filePath"], "/path/to/file.py");
+            assert_eq!(tool_use_result["userModified"], true);
+        }
+        _ => panic!("Expected user message"),
+    }
+}
+
+#[test]
 fn test_parse_assistant_message_text() {
     let raw = json!({
         "type": "assistant",
@@ -176,7 +245,8 @@ fn test_parse_system_message() {
     let raw = json!({
         "type": "system",
         "subtype": "init",
-        "data": {"session_id": "sess_123"}
+        "session_id": "sess_123",
+        "agents": ["test-agent"]
     });
 
     let msg = parse_message(raw).unwrap().unwrap();
@@ -513,4 +583,15 @@ fn test_parse_mixed_known_and_unknown_content_blocks() {
         }
         _ => panic!("Expected assistant message"),
     }
+}
+
+#[test]
+fn test_null_tool_use_result_counts_as_absent() {
+    let raw = json!({"type": "user", "message": {"content": "Hi"}, "tool_use_result": null});
+
+    let Message::User(user) = parse_message(raw).unwrap().unwrap() else {
+        panic!("Expected user message");
+    };
+
+    assert!(user.tool_use_result.is_none());
 }

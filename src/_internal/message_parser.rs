@@ -63,6 +63,7 @@ fn parse_user_message(raw: serde_json::Value) -> Result<Message> {
             .get("parent_tool_use_id")
             .and_then(|v| v.as_str())
             .map(String::from),
+        tool_use_result: raw.get("tool_use_result").filter(|v| !v.is_null()).cloned(),
     }))
 }
 

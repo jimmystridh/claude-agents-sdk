@@ -181,6 +181,7 @@ fn test_user_message_text_content_returns_text() {
         content: UserMessageContent::Text("Hello from user".to_string()),
         uuid: None,
         parent_tool_use_id: None,
+        tool_use_result: None,
     };
 
     assert_eq!(
@@ -203,6 +204,7 @@ fn test_user_message_blocks_content() {
         ]),
         uuid: None,
         parent_tool_use_id: None,
+        tool_use_result: None,
     };
 
     // text() returns None for block content
@@ -224,9 +226,28 @@ fn test_user_message_with_uuid() {
         content: UserMessageContent::Text("Test".to_string()),
         uuid: Some("unique-id-12345".to_string()),
         parent_tool_use_id: None,
+        tool_use_result: None,
     };
 
     assert_eq!(msg.uuid, Some("unique-id-12345".to_string()));
+}
+
+#[test]
+fn test_user_message_with_tool_use_result() {
+    let tool_use_result = json!({
+        "filePath": "/tmp/example.rs",
+        "oldString": "old",
+        "newString": "new"
+    });
+
+    let msg = UserMessage {
+        content: UserMessageContent::Text("Updated file".to_string()),
+        uuid: Some("msg-123".to_string()),
+        parent_tool_use_id: Some("toolu_123".to_string()),
+        tool_use_result: Some(tool_use_result.clone()),
+    };
+
+    assert_eq!(msg.tool_use_result, Some(tool_use_result));
 }
 
 // ============================================================================
@@ -804,6 +825,7 @@ fn test_user_message_empty_text() {
         content: UserMessageContent::Text("".to_string()),
         uuid: None,
         parent_tool_use_id: None,
+        tool_use_result: None,
     };
 
     assert_eq!(msg.text(), Some(""), "Empty text should return Some(\"\")");
