@@ -1,13 +1,13 @@
 //! MCP (Model Context Protocol) tool support.
 //!
-//! This module provides types for defining tools that are meant to run in-process
-//! rather than as external servers.
+//! This module provides types for tools that run in-process rather than in an
+//! external server. Claude can call them once their server is in
+//! [`ClaudeAgentOptions::mcp_servers`], as `mcp__<key of the server>__<tool>`.
 //!
-//! The SDK can't offer these tools to Claude yet, as [`ClaudeAgentOptions`] has no
-//! place for them. Until it has, run an external MCP server and add it to
-//! [`ClaudeAgentOptions::mcp_servers`].
+//! Claude gets every failure as an error result: one that the tool returns, a panic,
+//! an unknown tool, and arguments that don't fit the [`ToolInputSchema`]. Of the
+//! schema, only the required properties and the `type` of each property are checked.
 //!
-//! [`ClaudeAgentOptions`]: crate::ClaudeAgentOptions
 //! [`ClaudeAgentOptions::mcp_servers`]: crate::ClaudeAgentOptions::mcp_servers
 //!
 //! # Feature Flag
@@ -205,6 +205,69 @@ impl ToolInputSchema {
         self.required.push(name.into());
         self
     }
+
+    /// Add an argument of the [`tool!`](crate::tool) macro. A type that isn't known here
+    /// accepts any value, so that parsing it decides.
+    #[doc(hidden)]
+    pub fn rust_argument(mut self, name: &str, rust_type: &str) -> Self {
+        let rust_type = rust_type.replace(' ', "");
+        let optional = rust_type
+            .strip_prefix("Option<")
+            .and_then(|inner| inner.strip_suffix('>'));
+
+        let schema = match optional.unwrap_or(&rust_type) {
+            "String" => serde_json::json!({"type": "string"}),
+            "bool" => serde_json::json!({"type": "boolean"}),
+            "f32" | "f64" => serde_json::json!({"type": "number"}),
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
+            | "u128" | "usize" => serde_json::json!({"type": "integer"}),
+            list if list.starts_with("Vec<") => serde_json::json!({"type": "array"}),
+            _ => serde_json::json!({}),
+        };
+
+        self.properties.insert(name.to_string(), schema);
+        if optional.is_none() {
+            self.required.push(name.to_string());
+        }
+        self
+    }
+
+    /// Check the required properties and the type of each property.
+    pub(crate) fn check(&self, arguments: &Value) -> Result<(), String> {
+        let Some(arguments) = arguments.as_object() else {
+            return Err("the arguments are not an object".to_string());
+        };
+        if let Some(name) = self
+            .required
+            .iter()
+            .find(|name| !arguments.contains_key(*name))
+        {
+            return Err(format!("'{name}' is a required property"));
+        }
+        for (name, value) in arguments {
+            let schema = self.properties.get(name);
+            if let Some(expected) = schema.and_then(|schema| schema["type"].as_str()) {
+                if !has_type(value, expected) {
+                    return Err(format!("'{name}' is not of type '{expected}'"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a value has a type of JSON Schema. Types that aren't known fit every value.
+fn has_type(value: &Value, expected: &str) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.as_f64().is_some_and(|number| number.fract() == 0.0),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "null" => value.is_null(),
+        _ => true,
+    }
 }
 
 /// Type alias for tool handler functions.
@@ -213,7 +276,9 @@ pub type ToolHandler =
 
 /// SDK MCP tool definition.
 ///
-/// Represents a tool that is meant for in-process execution.
+/// Represents a tool that runs in-process.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SdkMcpTool {
     /// Tool name.
     pub name: String,
@@ -222,8 +287,10 @@ pub struct SdkMcpTool {
     /// Input schema.
     pub input_schema: ToolInputSchema,
     /// Handler function.
+    #[serde(skip)]
     pub handler: ToolHandler,
     /// Optional annotations describing tool behavior.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub annotations: Option<ToolAnnotations>,
 }
 
@@ -269,12 +336,24 @@ impl std::fmt::Debug for SdkMcpTool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpSdkServerConfig {
     /// Server type (always "sdk").
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default = "default_server_type")]
     pub server_type: String,
     /// Server name.
     pub name: String,
     /// Server version.
+    #[serde(default = "default_server_version")]
     pub version: String,
+    /// Tools that Claude can call. They stay in this process.
+    #[serde(skip)]
+    pub tools: Vec<SdkMcpTool>,
+}
+
+fn default_server_type() -> String {
+    "sdk".to_string()
+}
+
+fn default_server_version() -> String {
+    "1.0.0".to_string()
 }
 
 /// Create an SDK MCP server configuration.
@@ -287,12 +366,16 @@ pub struct McpSdkServerConfig {
 ///
 /// # Returns
 ///
-/// A tuple of (config, tools). Neither can be passed to the SDK yet.
+/// A tuple of (config, tools). The config holds the tools and goes into
+/// [`ClaudeAgentOptions::mcp_servers`](crate::ClaudeAgentOptions::mcp_servers). The second
+/// value is a copy of the tools.
 ///
 /// # Examples
 ///
 /// ```rust,no_run
 /// use claude_agents_sdk::mcp::{create_sdk_mcp_server, SdkMcpTool, ToolInputSchema, ToolResult};
+/// use claude_agents_sdk::{ClaudeAgentOptions, McpServerConfig, McpServersConfig};
+/// use std::collections::HashMap;
 ///
 /// let calculator = SdkMcpTool::new(
 ///     "add",
@@ -309,7 +392,14 @@ pub struct McpSdkServerConfig {
 ///     },
 /// );
 ///
-/// let (config, tools) = create_sdk_mcp_server("calculator", "1.0.0", vec![calculator]);
+/// let (config, _) = create_sdk_mcp_server("calculator", "1.0.0", vec![calculator]);
+///
+/// let mut options =
+///     ClaudeAgentOptions::new().with_allowed_tools(vec!["mcp__calc__add".to_string()]);
+/// options.mcp_servers = McpServersConfig::Map(HashMap::from([(
+///     "calc".to_string(),
+///     McpServerConfig::Sdk(config),
+/// )]));
 /// ```
 pub fn create_sdk_mcp_server(
     name: impl Into<String>,
@@ -320,6 +410,7 @@ pub fn create_sdk_mcp_server(
         server_type: "sdk".to_string(),
         name: name.into(),
         version: version.into(),
+        tools: tools.clone(),
     };
 
     (config, tools)
@@ -327,22 +418,26 @@ pub fn create_sdk_mcp_server(
 
 /// Macro for defining tools with a simpler syntax.
 ///
+/// The doc comment becomes the description that Claude sees. Arguments are required unless
+/// their type is an `Option`.
+///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust
 /// use claude_agents_sdk::tool;
 ///
-/// tool! {
+/// let add = tool! {
 ///     /// Add two numbers together.
 ///     fn add(a: f64, b: f64) -> ToolResult {
 ///         ToolResult::text(format!("{}", a + b))
 ///     }
-/// }
+/// };
+/// assert_eq!(add.description, "Add two numbers together.");
 /// ```
 #[macro_export]
 macro_rules! tool {
     (
-        $(#[$meta:meta])*
+        $(#[doc = $doc:literal])*
         fn $name:ident($($arg:ident: $type:ty),*) -> $ret:ty $body:block
     ) => {
         {
@@ -350,19 +445,33 @@ macro_rules! tool {
 
             let mut schema = ToolInputSchema::object();
             $(
-                schema = schema.string_property(stringify!($arg), "");
-                schema = schema.required_property(stringify!($arg));
+                schema = schema.rust_argument(stringify!($arg), stringify!($type));
             )*
+
+            let doc_lines: &[&str] = &[$($doc),*];
+            let description: Vec<&str> = doc_lines
+                .iter()
+                .map(|line| line.strip_prefix(' ').unwrap_or(line))
+                .collect();
 
             SdkMcpTool::new(
                 stringify!($name),
-                "",
+                description.join("\n"),
                 schema,
                 |input: serde_json::Value| async move {
                     $(
-                        let $arg: $type = serde_json::from_value(
+                        let $arg: $type = match serde_json::from_value(
                             input.get(stringify!($arg)).cloned().unwrap_or_default()
-                        ).unwrap_or_default();
+                        ) {
+                            Ok(value) => value,
+                            Err(e) => {
+                                return ToolResult::error(format!(
+                                    "Invalid argument '{}': {}",
+                                    stringify!($arg),
+                                    e
+                                ))
+                            }
+                        };
                     )*
                     $body
                 },

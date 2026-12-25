@@ -863,6 +863,21 @@ pub enum McpServerConfig {
     /// HTTP-based MCP server.
     #[serde(rename = "http")]
     Http(McpHttpServerConfig),
+    /// Server whose tools run inside this process.
+    /// Create it with [`create_sdk_mcp_server`](crate::mcp::create_sdk_mcp_server).
+    #[cfg(feature = "mcp")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "mcp")))]
+    #[serde(rename = "sdk", serialize_with = "serialize_sdk_server")]
+    Sdk(crate::mcp::McpSdkServerConfig),
+}
+
+/// The CLI only gets to know the name of an in-process server, next to the `"type"` tag.
+#[cfg(feature = "mcp")]
+fn serialize_sdk_server<S: serde::Serializer>(
+    server: &crate::mcp::McpSdkServerConfig,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serde_json::json!({ "name": server.name }).serialize(serializer)
 }
 
 /// SDK plugin configuration.

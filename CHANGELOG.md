@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Claude can call tools that run in-process (`mcp` feature): put the server from `create_sdk_mcp_server` into `mcp_servers` as `McpServerConfig::Sdk`. `McpSdkServerConfig` has a new field `tools`.
+
 ### Fixed
+
+- `tool!` uses the doc comment as the description and declares the type of each argument. It called all of them strings and replaced an argument that didn't parse by its default. `Option` arguments aren't required.
 
 - A permission request is refused when there is no `can_use_tool` callback. It was allowed.
 - `can_use_tool` makes the CLI ask (`--permission-prompt-tool stdio`), and an allowed tool gets its input back. `permission_prompt_tool_name` and `plugins` were ignored.
@@ -21,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check_cli_version` finds the version in `2.1.358 (Claude Code)`.
 - Blank lines from the CLI are skipped, and a missing working directory is named in the error.
 - No panic when trace logging cuts a message inside a character, or when an environment variable isn't Unicode.
-- The README no longer promises tools that run in-process, and its examples compile again.
+- The examples in the README compile again.
 
 ### Changed
 
