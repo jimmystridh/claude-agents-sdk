@@ -564,3 +564,26 @@ async fn test_tool_macro_refuses_arguments_that_dont_parse() {
     };
     assert!(text.starts_with("Invalid argument 'count': "), "{text}");
 }
+
+/// Here `serde_json` is an empty module, as good as absent for the macro.
+mod project_without_serde_json {
+    mod serde_json {}
+
+    pub fn double_tool() -> claude_agents_sdk::SdkMcpTool {
+        claude_agents_sdk::tool! {
+            fn double(count: u32) -> ToolResult { ToolResult::text((count * 2).to_string()) }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_tool_macro_works_without_serde_json_in_the_project() {
+    let tool = project_without_serde_json::double_tool();
+
+    let result = (tool.handler)(json!({"count": 21})).await;
+
+    assert_eq!(
+        json!(result.content),
+        json!([{"type": "text", "text": "42"}])
+    );
+}

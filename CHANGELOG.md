@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `tool!` works in projects that don't depend on `serde_json` themselves.
+
 ## [0.2.0] - 2026-12-25
 
 This version has breaking changes, listed under Changed. The most important fix: a tool that nobody approved is no longer allowed.

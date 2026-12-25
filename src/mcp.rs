@@ -27,6 +27,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// For the code that [`tool!`](crate::tool) generates.
+#[doc(hidden)]
+pub use serde_json;
+
 /// Content type for tool responses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -458,9 +462,9 @@ macro_rules! tool {
                 stringify!($name),
                 description.join("\n"),
                 schema,
-                |input: serde_json::Value| async move {
+                |input: $crate::mcp::serde_json::Value| async move {
                     $(
-                        let $arg: $type = match serde_json::from_value(
+                        let $arg: $type = match $crate::mcp::serde_json::from_value(
                             input.get(stringify!($arg)).cloned().unwrap_or_default()
                         ) {
                             Ok(value) => value,
