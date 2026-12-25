@@ -8,7 +8,7 @@ use std::pin::Pin;
 use tokio_stream::Stream;
 
 use crate::_internal::client::InternalClient;
-use crate::errors::Result;
+use crate::errors::{ClaudeSDKError, Result};
 use crate::types::{ClaudeAgentOptions, Message};
 
 /// Execute a one-shot query to Claude.
@@ -108,8 +108,13 @@ pub async fn query_all(prompt: &str, options: Option<ClaudeAgentOptions>) -> Res
     let mut stream = query(prompt, options).await?;
     let mut messages = Vec::new();
 
-    while let Some(result) = stream.next().await {
-        messages.push(result?);
+    while let Some(message) = stream.next().await {
+        match message {
+            Ok(message) => messages.push(message),
+            // After an error result the CLI also exits with an error, which adds nothing
+            Err(ClaudeSDKError::Process { .. }) if messages.iter().any(Message::is_result) => break,
+            Err(e) => return Err(e),
+        }
     }
 
     Ok(messages)

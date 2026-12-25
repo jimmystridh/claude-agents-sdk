@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio_stream::Stream;
@@ -213,31 +213,33 @@ impl SubprocessTransport {
         }
 
         // Allowed tools
-        for tool in &options.allowed_tools {
-            args.push("--allowed-tools".to_string());
-            args.push(tool.clone());
+        if !options.allowed_tools.is_empty() {
+            args.push("--allowedTools".to_string());
+            args.push(options.allowed_tools.join(","));
         }
 
         // Disallowed tools
-        for tool in &options.disallowed_tools {
-            args.push("--disallowed-tools".to_string());
-            args.push(tool.clone());
+        if !options.disallowed_tools.is_empty() {
+            args.push("--disallowedTools".to_string());
+            args.push(options.disallowed_tools.join(","));
         }
 
-        // Tools
+        // Tools (an empty list turns all of them off)
         if let Some(ref tools) = options.tools {
-            match tools {
-                ToolsConfig::List(list) => {
-                    for tool in list {
-                        args.push("--tools".to_string());
-                        args.push(tool.clone());
-                    }
-                }
-                ToolsConfig::Preset(preset) => {
-                    args.push("--tools-preset".to_string());
-                    args.push(preset.preset.clone());
-                }
-            }
+            args.push("--tools".to_string());
+            args.push(match tools {
+                ToolsConfig::List(list) => list.join(","),
+                ToolsConfig::Preset(_) => "default".to_string(),
+            });
+        }
+
+        // Permission prompt tool ("stdio" sends permission requests to the callback)
+        if let Some(ref name) = options.permission_prompt_tool_name {
+            args.push("--permission-prompt-tool".to_string());
+            args.push(name.clone());
+        } else if options.can_use_tool.is_some() {
+            args.push("--permission-prompt-tool".to_string());
+            args.push("stdio".to_string());
         }
 
         // MCP servers
@@ -247,40 +249,52 @@ impl SubprocessTransport {
                 args.push(path.to_string_lossy().to_string());
             }
             McpServersConfig::Map(servers) if !servers.is_empty() => {
-                let json = serde_json::to_string(servers).map_err(|e| {
+                let servers = serde_json::to_value(servers).map_err(|e| {
                     ClaudeSDKError::configuration(format!("Failed to serialize MCP servers: {}", e))
                 })?;
-                args.push("--mcp-servers".to_string());
-                args.push(json);
+                args.push("--mcp-config".to_string());
+                args.push(serde_json::json!({ "mcpServers": servers }).to_string());
             }
             _ => {}
         }
 
         // User
-        if let Some(ref user) = options.user {
-            args.push("--user".to_string());
-            args.push(user.clone());
+        if options.user.is_some() {
+            return Err(ClaudeSDKError::configuration(
+                "'user' is not supported: the CLI can only run as the current user",
+            ));
         }
 
         // Settings
-        if let Some(ref settings) = options.settings {
+        if let Some(settings) = Self::build_settings(options)? {
             args.push("--settings".to_string());
-            args.push(settings.clone());
+            args.push(settings);
         }
 
-        // Setting sources
-        if let Some(ref sources) = options.setting_sources {
-            for source in sources {
-                args.push("--setting-source".to_string());
-                args.push(
-                    match source {
-                        SettingSource::User => "user",
-                        SettingSource::Project => "project",
-                        SettingSource::Local => "local",
-                    }
-                    .to_string(),
-                );
+        // Setting sources (without any, the CLI loads no settings files)
+        let sources: Vec<&str> = options
+            .setting_sources
+            .iter()
+            .flatten()
+            .map(|source| match source {
+                SettingSource::User => "user",
+                SettingSource::Project => "project",
+                SettingSource::Local => "local",
+            })
+            .collect();
+        args.push("--setting-sources".to_string());
+        args.push(sources.join(","));
+
+        // Plugins
+        for plugin in &options.plugins {
+            if plugin.plugin_type != "local" {
+                return Err(ClaudeSDKError::configuration(format!(
+                    "Unsupported plugin type: {}",
+                    plugin.plugin_type
+                )));
             }
+            args.push("--plugin-dir".to_string());
+            args.push(plugin.path.clone());
         }
 
         // Additional directories
@@ -294,43 +308,30 @@ impl SubprocessTransport {
             args.push("--include-partial-messages".to_string());
         }
 
-        // File checkpointing
-        if options.enable_file_checkpointing {
-            args.push("--enable-file-checkpointing".to_string());
-        }
-
-        // Sandbox settings
-        if let Some(ref sandbox) = options.sandbox {
-            let json = serde_json::to_string(sandbox).map_err(|e| {
-                ClaudeSDKError::configuration(format!(
-                    "Failed to serialize sandbox settings: {}",
-                    e
-                ))
-            })?;
-            args.push("--sandbox".to_string());
-            args.push(json);
-        }
-
         // Output format
         if let Some(ref format) = options.output_format {
-            let json = serde_json::to_string(format).map_err(|e| {
-                ClaudeSDKError::configuration(format!("Failed to serialize output format: {}", e))
-            })?;
-            args.push("--output-format-schema".to_string());
-            args.push(json);
+            if format["type"] == "json_schema" && !format["schema"].is_null() {
+                args.push("--json-schema".to_string());
+                args.push(format["schema"].to_string());
+            }
         }
 
         // Agents are sent via the initialize control request, not CLI args
 
         // Beta features
-        for beta in &options.betas {
-            args.push("--beta".to_string());
-            args.push(
-                serde_json::to_string(beta)
-                    .unwrap_or_else(|_| format!("{:?}", beta))
-                    .trim_matches('"')
-                    .to_string(),
-            );
+        if !options.betas.is_empty() {
+            let betas: Vec<String> = options
+                .betas
+                .iter()
+                .map(|beta| {
+                    serde_json::to_string(beta)
+                        .unwrap_or_else(|_| format!("{:?}", beta))
+                        .trim_matches('"')
+                        .to_string()
+                })
+                .collect();
+            args.push("--betas".to_string());
+            args.push(betas.join(","));
         }
 
         // Extra args
@@ -344,17 +345,59 @@ impl SubprocessTransport {
         Ok(args)
     }
 
-    /// Build environment variables.
-    fn build_env(options: &ClaudeAgentOptions) -> HashMap<String, String> {
-        let mut env = std::env::vars().collect::<HashMap<_, _>>();
+    /// Build the settings, which are JSON or the path of a JSON file.
+    ///
+    /// The sandbox settings are merged into them, as the CLI has no flag for those.
+    fn build_settings(options: &ClaudeAgentOptions) -> Result<Option<String>> {
+        let Some(ref sandbox) = options.sandbox else {
+            return Ok(options.settings.clone());
+        };
 
-        // Override with user-specified env vars
-        for (key, value) in &options.env {
-            env.insert(key.clone(), value.clone());
-        }
+        let mut settings = match options.settings.as_deref().map(str::trim) {
+            Some(json) if json.starts_with('{') => Self::parse_settings(json)?,
+            Some(path) if std::path::Path::new(path).exists() => {
+                let json = std::fs::read_to_string(path).map_err(|e| {
+                    ClaudeSDKError::configuration(format!(
+                        "Failed to read settings file '{}': {}",
+                        path, e
+                    ))
+                })?;
+                Self::parse_settings(&json)?
+            }
+            Some(path) => {
+                warn!("Settings file not found: {}", path);
+                serde_json::Map::new()
+            }
+            None => serde_json::Map::new(),
+        };
+
+        let sandbox = serde_json::to_value(sandbox).map_err(|e| {
+            ClaudeSDKError::configuration(format!("Failed to serialize sandbox settings: {}", e))
+        })?;
+        settings.insert("sandbox".to_string(), sandbox);
+        Ok(Some(serde_json::Value::Object(settings).to_string()))
+    }
+
+    fn parse_settings(json: &str) -> Result<serde_json::Map<String, serde_json::Value>> {
+        serde_json::from_str(json).map_err(|e| {
+            ClaudeSDKError::configuration(format!("Settings are not a JSON object: {}", e))
+        })
+    }
+
+    /// Build the environment variables that the CLI gets on top of the inherited ones.
+    fn build_env(options: &ClaudeAgentOptions) -> HashMap<String, String> {
+        let mut env = options.env.clone();
 
         // Required SDK env vars
         env.insert("CLAUDE_SDK".to_string(), "true".to_string());
+
+        // File checkpointing
+        if options.enable_file_checkpointing {
+            env.insert(
+                "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".to_string(),
+                "true".to_string(),
+            );
+        }
 
         env
     }
@@ -367,20 +410,41 @@ impl SubprocessTransport {
         let (tx, rx) = tokio::sync::mpsc::channel(256);
 
         tokio::spawn(async move {
-            let reader = BufReader::with_capacity(max_buffer_size, stdout);
-            let mut lines = reader.lines();
+            let mut reader = BufReader::new(stdout);
+            // Enough to see that a line is too long: one byte more, and the newline
+            let read_limit = (max_buffer_size as u64).saturating_add(2);
 
             loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => {
-                        let display_len = line.len().min(200);
-                        trace!("Received line from CLI: {}", &line[..display_len]);
+                let mut line = Vec::new();
+                match (&mut reader)
+                    .take(read_limit)
+                    .read_until(b'\n', &mut line)
+                    .await
+                {
+                    Ok(1..) => {
+                        let line = line.trim_ascii();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if line.len() > max_buffer_size {
+                            let _ = tx
+                                .send(Err(ClaudeSDKError::json_decode(format!(
+                                    "JSON message exceeded maximum buffer size of {} bytes",
+                                    max_buffer_size
+                                ))))
+                                .await;
+                            break;
+                        }
+                        trace!(
+                            "Received line from CLI: {:.200}",
+                            String::from_utf8_lossy(line)
+                        );
 
-                        let result = match serde_json::from_str(&line) {
+                        let result = match serde_json::from_slice(line) {
                             Ok(value) => Ok(value),
                             Err(e) => Err(ClaudeSDKError::json_decode_with_context(
                                 "Failed to parse JSON from CLI",
-                                Some(line),
+                                Some(String::from_utf8_lossy(line).into_owned()),
                                 None,
                                 e,
                             )),
@@ -391,7 +455,7 @@ impl SubprocessTransport {
                             break;
                         }
                     }
-                    Ok(None) => {
+                    Ok(0) => {
                         debug!("Stdout reader: EOF received");
                         break;
                     }
@@ -468,7 +532,13 @@ impl Transport for SubprocessTransport {
         }
 
         let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            let missing_cwd = self.cwd.as_ref().filter(|cwd| !cwd.exists());
+            if let Some(cwd) = missing_cwd {
+                ClaudeSDKError::cli_connection_with_source(
+                    format!("Working directory does not exist: {}", cwd.display()),
+                    e,
+                )
+            } else if e.kind() == std::io::ErrorKind::NotFound {
                 ClaudeSDKError::cli_not_found(format!(
                     "Failed to start Claude CLI at '{}': {}",
                     self.cli_path.display(),
@@ -518,7 +588,7 @@ impl Transport for SubprocessTransport {
             .as_mut()
             .ok_or_else(|| ClaudeSDKError::cli_connection("Stdin already closed"))?;
 
-        trace!("Writing to CLI: {}", &data[..data.len().min(200)]);
+        trace!("Writing to CLI: {:.200}", data);
 
         stdin.write_all(data.as_bytes()).await.map_err(|e| {
             ClaudeSDKError::cli_connection_with_source("Failed to write to CLI stdin", e)
@@ -600,6 +670,16 @@ impl SubprocessTransport {
         &mut self,
     ) -> Option<tokio::sync::mpsc::Receiver<Result<serde_json::Value>>> {
         self.stdout_rx.take()
+    }
+
+    /// Take the process handle, to wait for the exit without holding on to the transport.
+    pub(crate) fn take_process(&mut self) -> Option<Child> {
+        self.process.take()
+    }
+
+    /// Give the process handle back, so that [`close`](Transport::close) can end the process.
+    pub(crate) fn restore_process(&mut self, process: Child) {
+        self.process = Some(process);
     }
 }
 
@@ -868,5 +948,242 @@ mod tests {
             !args.contains(&"--effort".to_string()),
             "Should not have --effort when not set"
         );
+    }
+
+    // ====================================================================
+    // Flags that Python SDK 0.1.39 sends
+    // ====================================================================
+
+    fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let index = args.iter().position(|arg| arg == flag)?;
+        Some(&args[index + 1])
+    }
+
+    fn sandbox() -> SandboxSettings {
+        SandboxSettings {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn settings_with(sandbox: SandboxSettings, settings: Option<String>) -> serde_json::Value {
+        let mut options = ClaudeAgentOptions::new();
+        options.sandbox = Some(sandbox);
+        options.settings = settings;
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        serde_json::from_str(value_of(&args, "--settings").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn test_build_args_tool_lists_are_comma_separated() {
+        let mut options = ClaudeAgentOptions::new();
+        options.allowed_tools = vec!["Read".to_string(), "Bash(ls:*)".to_string()];
+        options.disallowed_tools = vec!["Write".to_string(), "Edit".to_string()];
+        let args = SubprocessTransport::build_args(&options).unwrap();
+
+        assert_eq!(value_of(&args, "--allowedTools"), Some("Read,Bash(ls:*)"));
+        assert_eq!(value_of(&args, "--disallowedTools"), Some("Write,Edit"));
+    }
+
+    #[test]
+    fn test_build_args_tools() {
+        for (tools, expected) in [
+            (
+                ToolsConfig::List(vec!["Read".to_string(), "Edit".to_string()]),
+                "Read,Edit",
+            ),
+            (ToolsConfig::List(vec![]), ""),
+            (
+                ToolsConfig::Preset(ToolsPreset {
+                    preset_type: "preset".to_string(),
+                    preset: "claude_code".to_string(),
+                }),
+                "default",
+            ),
+        ] {
+            let mut options = ClaudeAgentOptions::new();
+            options.tools = Some(tools);
+            let args = SubprocessTransport::build_args(&options).unwrap();
+
+            assert_eq!(value_of(&args, "--tools"), Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_build_args_mcp_servers() {
+        let mut options = ClaudeAgentOptions::new();
+        options.mcp_servers = McpServersConfig::Map(HashMap::from([(
+            "docs".to_string(),
+            McpServerConfig::Http(McpHttpServerConfig {
+                server_type: "http".to_string(),
+                url: "http://localhost:1/mcp".to_string(),
+                headers: HashMap::new(),
+            }),
+        )]));
+        let args = SubprocessTransport::build_args(&options).unwrap();
+
+        let config: serde_json::Value =
+            serde_json::from_str(value_of(&args, "--mcp-config").unwrap()).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({
+                "mcpServers": {"docs": {"type": "http", "url": "http://localhost:1/mcp"}}
+            })
+        );
+    }
+
+    #[test]
+    fn test_build_args_setting_sources() {
+        for (sources, expected) in [
+            (None, ""),
+            (Some(vec![]), ""),
+            (
+                Some(vec![SettingSource::User, SettingSource::Project]),
+                "user,project",
+            ),
+        ] {
+            let mut options = ClaudeAgentOptions::new();
+            options.setting_sources = sources;
+            let args = SubprocessTransport::build_args(&options).unwrap();
+
+            assert_eq!(value_of(&args, "--setting-sources"), Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_file_checkpointing_is_an_environment_variable() {
+        let mut options = ClaudeAgentOptions::new();
+        let variable = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+        options.enable_file_checkpointing = true;
+
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        let env = SubprocessTransport::build_env(&options);
+
+        assert!(!args.iter().any(|arg| arg.contains("checkpointing")));
+        assert_eq!(env.get(variable).map(String::as_str), Some("true"));
+    }
+
+    #[test]
+    fn test_build_args_sandbox_becomes_settings() {
+        assert_eq!(settings_with(sandbox(), None)["sandbox"]["enabled"], true);
+    }
+
+    #[test]
+    fn test_build_args_sandbox_is_merged_into_settings_json() {
+        let settings = settings_with(sandbox(), Some(r#" {"model": "opus"} "#.to_string()));
+
+        assert_eq!(settings["model"], "opus");
+        assert_eq!(settings["sandbox"]["enabled"], true);
+    }
+
+    #[test]
+    fn test_build_args_sandbox_is_merged_into_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"model": "opus"}"#).unwrap();
+
+        let settings = settings_with(sandbox(), Some(path.display().to_string()));
+
+        assert_eq!(settings["model"], "opus");
+        assert_eq!(settings["sandbox"]["enabled"], true);
+    }
+
+    #[test]
+    fn test_build_args_sandbox_with_unusable_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(
+            settings_with(sandbox(), Some(path.display().to_string()))["sandbox"]["enabled"],
+            true
+        );
+
+        for content in ["not json", "[]"] {
+            std::fs::write(&path, content).unwrap();
+            let mut options = ClaudeAgentOptions::new();
+            options.sandbox = Some(sandbox());
+            options.settings = Some(path.display().to_string());
+
+            assert!(matches!(
+                SubprocessTransport::build_args(&options),
+                Err(ClaudeSDKError::Configuration { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn test_build_args_output_format() {
+        let mut options = ClaudeAgentOptions::new();
+        options.output_format = Some(serde_json::json!({
+            "type": "json_schema",
+            "schema": {"type": "object"}
+        }));
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        assert_eq!(
+            value_of(&args, "--json-schema"),
+            Some(r#"{"type":"object"}"#)
+        );
+
+        options.output_format = Some(serde_json::json!({"type": "text"}));
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        assert_eq!(value_of(&args, "--json-schema"), None);
+    }
+
+    #[test]
+    fn test_build_args_betas() {
+        let mut options = ClaudeAgentOptions::new();
+        options.betas = vec![SdkBeta::Context1m, SdkBeta::Context1m];
+        let args = SubprocessTransport::build_args(&options).unwrap();
+
+        assert_eq!(
+            value_of(&args, "--betas"),
+            Some("context-1m-2025-08-07,context-1m-2025-08-07")
+        );
+    }
+
+    #[test]
+    fn test_build_args_permission_prompt_tool() {
+        let mut options = ClaudeAgentOptions::new();
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        assert_eq!(value_of(&args, "--permission-prompt-tool"), None);
+
+        options.permission_prompt_tool_name = Some("mcp__auth__prompt".to_string());
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        assert_eq!(
+            value_of(&args, "--permission-prompt-tool"),
+            Some("mcp__auth__prompt")
+        );
+
+        let options = ClaudeAgentOptions::new()
+            .with_can_use_tool(|_, _, _| async { PermissionResult::allow() });
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        assert_eq!(value_of(&args, "--permission-prompt-tool"), Some("stdio"));
+    }
+
+    #[test]
+    fn test_build_args_plugins() {
+        let mut options = ClaudeAgentOptions::new();
+        options.plugins = vec![SdkPluginConfig {
+            plugin_type: "local".to_string(),
+            path: "/plugins/demo".to_string(),
+        }];
+        let args = SubprocessTransport::build_args(&options).unwrap();
+        assert_eq!(value_of(&args, "--plugin-dir"), Some("/plugins/demo"));
+
+        options.plugins[0].plugin_type = "remote".to_string();
+        assert!(matches!(
+            SubprocessTransport::build_args(&options),
+            Err(ClaudeSDKError::Configuration { .. })
+        ));
+    }
+
+    #[test]
+    fn test_build_args_user_is_refused() {
+        let mut options = ClaudeAgentOptions::new();
+        options.user = Some("somebody".to_string());
+
+        assert!(matches!(
+            SubprocessTransport::build_args(&options),
+            Err(ClaudeSDKError::Configuration { .. })
+        ));
     }
 }

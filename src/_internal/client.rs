@@ -146,14 +146,15 @@ impl InternalClient {
 
         let mut client = InternalClient::new(options);
         client.connect().await?;
-        client.send_message(prompt).await?;
 
         if has_hooks_or_callbacks {
             // For queries with hooks/callbacks, stdin must stay open for
             // bidirectional control protocol. The reader task will close
             // stdin when it sees the Result message.
             client.set_close_stdin_on_result(true);
+            client.send_message(prompt).await?;
         } else {
+            client.send_message(prompt).await?;
             // For simple queries, close stdin immediately so the CLI
             // knows no more messages are coming and will exit.
             client.end_input().await?;
@@ -315,13 +316,7 @@ pub async fn check_cli_version(cli_path: Option<&std::path::Path>) -> Result<Str
         }
     })?;
 
-    let version_str = String::from_utf8_lossy(&output.stdout);
-    let version = version_str
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().last())
-        .unwrap_or("unknown")
-        .to_string();
+    let version = parse_cli_version(&String::from_utf8_lossy(&output.stdout));
 
     // Check against minimum version
     if let (Ok(found), Ok(required)) = (
@@ -338,6 +333,15 @@ pub async fn check_cli_version(cli_path: Option<&std::path::Path>) -> Result<Str
     }
 
     Ok(version)
+}
+
+/// Find the version number in the output of `claude --version`.
+fn parse_cli_version(output: &str) -> String {
+    output
+        .split_whitespace()
+        .find(|word| semver::Version::parse(word).is_ok())
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -363,5 +367,18 @@ mod tests {
 
         let client = InternalClient::new(options);
         assert!(client.validate_options().is_err());
+    }
+
+    #[test]
+    fn test_parse_cli_version() {
+        for (output, expected) in [
+            ("2.1.358 (Claude Code)\n", "2.1.358"),
+            ("2.0.0\n", "2.0.0"),
+            ("claude 1.0.128\n", "1.0.128"),
+            ("no version here\n", "unknown"),
+            ("", "unknown"),
+        ] {
+            assert_eq!(parse_cli_version(output), expected);
+        }
     }
 }

@@ -143,7 +143,8 @@
 //! ## Feature Flags
 //!
 //! - **default**: Core SDK functionality
-//! - **mcp**: Enables MCP (Model Context Protocol) tool support for defining custom tools
+//! - **mcp**: Types for defining MCP (Model Context Protocol) tools, which the SDK can't
+//!   offer to Claude yet
 
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
