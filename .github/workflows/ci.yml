@@ -58,14 +58,23 @@ jobs:
     needs: test
     timeout-minutes: 30
     steps:
+      - name: Look for a token
+        id: token
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: echo "found=${CLAUDE_CODE_OAUTH_TOKEN:+true}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.token.outputs.found
 
       - name: Install Rust
+        if: steps.token.outputs.found
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
 
       - name: Cache cargo
+        if: steps.token.outputs.found
         uses: actions/cache@v4
         with:
           path: |
@@ -77,21 +86,20 @@ jobs:
           key: ${{ runner.os }}-cargo-integration-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install Claude CLI
+        if: steps.token.outputs.found
         run: |
           npm install -g @anthropic-ai/claude-code
           claude --version
 
       - name: Run integration tests
-        if: ${{ env.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        if: steps.token.outputs.found
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           cargo test --features integration-tests -- --test-threads=1
 
       - name: Skip integration tests (no token)
-        if: ${{ env.CLAUDE_CODE_OAUTH_TOKEN == '' }}
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        if: ${{ !steps.token.outputs.found }}
         run: echo "Skipping integration tests - CLAUDE_CODE_OAUTH_TOKEN not configured"
 
   build:
