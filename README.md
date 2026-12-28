@@ -180,6 +180,7 @@ Methods:
 - `receive_messages()` - Stream of messages
 - `receive_response()` - Collect response and result
 - `interrupt()` - Interrupt current operation
+- `stop_task(task_id)` - Ask Claude to stop a single background task. Watch for its terminal task notification.
 - `set_permission_mode(mode)` - Change permission mode
 - `set_model(model)` - Change model
 - `rewind_files(message_id)` - Rewind to checkpoint

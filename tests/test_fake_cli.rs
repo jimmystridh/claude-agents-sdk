@@ -93,6 +93,40 @@ fn reply_in(messages: &[Message]) -> Value {
         .expect("the CLI should get a reply")
 }
 
+#[tokio::test]
+async fn stop_task_targets_one_task_and_reports_rejection_without_interrupting() {
+    let options = options_for(
+        r#"answer_initialize
+        read -r stop
+        case "$stop" in *'"subtype":"stop_task"'*'"task_id":"review/one"'*) ;; *) exit 9 ;; esac
+        id=${stop#*'"request_id":"'}
+        id=${id%%'"'*}
+        say '{"type":"control_response","response":{"subtype":"error","request_id":"'"$id"'","error":"task finished"}}'
+        answer_initialize
+        case "$initialize" in *'"subtype":"stop_task"'*'"task_id":"review/two"'*) ;; *) exit 9 ;; esac
+        read -r prompt
+        case "$prompt" in *'"type":"user"'*) finish ;; *) exit 9 ;; esac"#,
+    );
+    before_deadline(async {
+        let mut client = ClaudeClient::new(Some(options));
+        client.connect().await.unwrap();
+        assert!(client.stop_task("").await.is_err());
+        let error = client.stop_task("review/one").await.unwrap_err();
+        assert!(error.to_string().contains("task finished"));
+        client.stop_task("review/two").await.unwrap();
+        client.query("continue").await.unwrap();
+        assert!(client
+            .receive_messages()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .is_result());
+        client.disconnect().await.unwrap();
+    })
+    .await
+}
+
 // ============================================================================
 // Permission requests
 // ============================================================================

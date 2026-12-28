@@ -285,6 +285,12 @@ impl ClaudeClient {
         self.internal.interrupt().await
     }
 
+    /// Request a stop for one background task using its native task ID.
+    /// Wait for the task notification to confirm how the task ended.
+    pub async fn stop_task(&self, task_id: &str) -> Result<()> {
+        self.internal.stop_task(task_id).await
+    }
+
     /// Change the permission mode for the session.
     ///
     /// # Arguments

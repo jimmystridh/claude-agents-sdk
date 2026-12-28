@@ -212,6 +212,15 @@ impl InternalClient {
         query.interrupt().await
     }
 
+    /// Stop one running task on this connection.
+    pub async fn stop_task(&self, task_id: &str) -> Result<()> {
+        self.query
+            .as_ref()
+            .ok_or_else(|| ClaudeSDKError::cli_connection("Client not connected"))?
+            .stop_task(task_id)
+            .await
+    }
+
     /// Set the permission mode.
     pub async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
         let query = self

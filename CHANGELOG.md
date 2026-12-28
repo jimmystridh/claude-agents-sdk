@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ClaudeClient::stop_task` and `Query::stop_task` target a single background task on the current connection.
+
 ## [0.2.1] - 2026-12-25
 
 ### Fixed

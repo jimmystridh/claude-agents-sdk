@@ -520,6 +520,10 @@ impl Query {
         &self,
         payload: ControlRequestPayload,
     ) -> Result<serde_json::Value> {
+        self.request(payload).await
+    }
+
+    async fn request(&self, payload: impl serde::Serialize) -> Result<serde_json::Value> {
         let request_id = generate_request_id();
 
         let request = serde_json::json!({
@@ -673,6 +677,16 @@ impl Query {
     /// Send an interrupt request.
     pub async fn interrupt(&self) -> Result<()> {
         self.send_control_request(ControlRequestPayload::Interrupt)
+            .await?;
+        Ok(())
+    }
+
+    /// Ask Claude to stop a single task. Completion arrives on the message stream.
+    pub async fn stop_task(&self, task_id: &str) -> Result<()> {
+        if task_id.trim().is_empty() {
+            return Err(ClaudeSDKError::internal("A task ID is required"));
+        }
+        self.request(serde_json::json!({"subtype": "stop_task", "task_id": task_id}))
             .await?;
         Ok(())
     }
