@@ -186,6 +186,7 @@ impl Query {
     ) {
         // Callbacks run in their own tasks, so that a slow one doesn't hold up the messages
         let mut callbacks = JoinSet::new();
+        let mut cancellations = HashMap::new();
 
         let outcome = loop {
             tokio::select! {
@@ -208,13 +209,22 @@ impl Query {
                                 Self::handle_control_response(raw, &pending_requests).await;
                             } else if is_control_request(&raw) {
                                 debug!("Routing control request");
+                                let (cancel, cancelled) = oneshot::channel();
+                                if let Some(id) = raw["request_id"].as_str() {
+                                    cancellations.insert(id.to_owned(), cancel);
+                                }
                                 callbacks.spawn(Self::handle_control_request(
                                     raw,
+                                    cancelled,
                                     Arc::clone(&transport),
                                     can_use_tool.clone(),
                                     Arc::clone(&hook_callbacks),
                                     sdk_mcp_servers.clone(),
                                 ));
+                            } else if msg_type == "control_cancel_request" {
+                                if let Some(cancel) = raw["request_id"].as_str().and_then(|id| cancellations.remove(id)) {
+                                    let _ = cancel.send(());
+                                }
                             } else {
                                 // Regular message — check if it's a result
                                 let is_result = msg_type == "result";
@@ -256,7 +266,9 @@ impl Query {
                     }
                 }
 
-                Some(_) = callbacks.join_next(), if !callbacks.is_empty() => {}
+                Some(_) = callbacks.join_next(), if !callbacks.is_empty() => {
+                    cancellations.retain(|_, cancel| !cancel.is_closed());
+                }
             }
         };
 
@@ -357,6 +369,7 @@ impl Query {
     /// Handle a control request from the CLI.
     async fn handle_control_request(
         raw: serde_json::Value,
+        mut cancelled: oneshot::Receiver<()>,
         transport: Arc<Mutex<SubprocessTransport>>,
         can_use_tool: Option<CanUseTool>,
         hook_callbacks: Arc<RwLock<HashMap<String, HookCallback>>>,
@@ -375,10 +388,12 @@ impl Query {
                     &hook_callbacks,
                     &sdk_mcp_servers,
                 );
-                AssertUnwindSafe(answer)
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|_| Err(ClaudeSDKError::internal("The callback panicked")))
+                tokio::select! {
+                    biased;
+                    _ = &mut cancelled => return,
+                    result = AssertUnwindSafe(answer).catch_unwind() =>
+                        result.unwrap_or_else(|_| Err(ClaudeSDKError::internal("The callback panicked"))),
+                }
             }
             Err(e) => {
                 error!("Failed to parse control request: {}", e);
@@ -406,7 +421,11 @@ impl Query {
             }),
         };
 
-        let transport = transport.lock().await;
+        let transport = tokio::select! {
+            biased;
+            _ = &mut cancelled => return,
+            transport = transport.lock() => transport,
+        };
         if let Err(e) = transport.write(&response_msg.to_string()).await {
             error!("Failed to send control response: {}", e);
         }

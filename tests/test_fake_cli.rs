@@ -94,6 +94,45 @@ fn reply_in(messages: &[Message]) -> Value {
 }
 
 #[tokio::test]
+async fn withdrawing_a_request_drops_only_its_callback_and_sends_no_answer() {
+    let script = r#"answer_initialize
+        ask '{"subtype":"can_use_tool","tool_name":"First","input":{}}'
+        say '{"type":"control_request","request_id":"other","request":{"subtype":"can_use_tool","tool_name":"Second","input":{}}}'
+        read -r stop
+        say '{"type":"control_cancel_request","request_id":"ask_1"}'
+        id=${stop#*'"request_id":"'}
+        id=${id%%'"'*}
+        say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{}}}'
+        show_reply; finish"#;
+    let (started, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let options = options_for(script).with_can_use_tool(move |tool, _, _| {
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        started.send((tool, answer)).unwrap();
+        async move { wait.await.unwrap() }
+    });
+    before_deadline(async {
+        let mut client = ClaudeClient::new(Some(options));
+        client.connect().await.unwrap();
+        let mut pending = HashMap::new();
+        for _ in 0..2 {
+            let (tool, answer) = requests.recv().await.unwrap();
+            pending.insert(tool, answer);
+        }
+        client.stop_task("first").await.unwrap();
+        pending.get_mut("First").unwrap().closed().await;
+        pending
+            .remove("Second")
+            .unwrap()
+            .send(PermissionResult::allow())
+            .unwrap();
+        let message = client.receive_messages().next().await.unwrap().unwrap();
+        assert_eq!(reply_in(&[message])["request_id"], "other");
+        client.disconnect().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn stop_task_targets_one_task_and_reports_rejection_without_interrupting() {
     let options = options_for(
         r#"answer_initialize
