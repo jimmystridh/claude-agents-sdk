@@ -285,6 +285,12 @@ impl ClaudeClient {
         self.internal.interrupt().await
     }
 
+    /// Send text to a task advertising `accepts_messages`. The control response
+    /// acknowledges delivery. Errors never fall back to a normal user prompt.
+    pub async fn send_task_message(&self, task_id: &str, message: &str) -> Result<()> {
+        self.internal.send_task_message(task_id, message).await
+    }
+
     /// Request a stop for one background task using its native task ID.
     /// Wait for the task notification to confirm how the task ended.
     pub async fn stop_task(&self, task_id: &str) -> Result<()> {

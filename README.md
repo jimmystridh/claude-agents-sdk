@@ -181,6 +181,7 @@ Methods:
 - `receive_response()` - Collect response and result
 - `interrupt()` - Interrupt current operation
 - `stop_task(task_id)` - Ask Claude to stop a single background task. Watch for its terminal task notification.
+- `send_task_message(task_id, message)` - Send text directly to one active agent advertising `accepts_messages`. Check capability on each run. Unsupported CLI versions return a control error.
 - `set_permission_mode(mode)` - Change permission mode
 - `set_model(model)` - Change model
 - `rewind_files(message_id)` - Rewind to checkpoint

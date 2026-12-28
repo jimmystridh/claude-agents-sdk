@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ClaudeClient::stop_task` and `Query::stop_task` target a single background task on the current connection.
+- `ClaudeClient::send_task_message` and `Query::send_task_message` send text directly to a task supporting messages.
 
 ### Fixed
 

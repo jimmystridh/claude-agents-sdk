@@ -700,6 +700,20 @@ impl Query {
         Ok(())
     }
 
+    /// Send text directly to a task advertising `accepts_messages`.
+    pub async fn send_task_message(&self, task_id: &str, message: &str) -> Result<()> {
+        if task_id.trim().is_empty() || message.trim().is_empty() {
+            return Err(ClaudeSDKError::internal(
+                "A task ID and message are required",
+            ));
+        }
+        self.request(serde_json::json!({
+            "subtype": "send_task_message", "task_id": task_id, "message": message,
+        }))
+        .await?;
+        Ok(())
+    }
+
     /// Ask Claude to stop a single task. Completion arrives on the message stream.
     pub async fn stop_task(&self, task_id: &str) -> Result<()> {
         if task_id.trim().is_empty() {

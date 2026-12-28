@@ -133,6 +133,36 @@ async fn withdrawing_a_request_drops_only_its_callback_and_sends_no_answer() {
 }
 
 #[tokio::test]
+async fn send_task_message_only_addresses_the_chosen_agent() {
+    let options = options_for(
+        r#"answer_initialize
+        read -r msg
+        case "$msg" in *'"subtype":"send_task_message"'*) ;; *) exit 9 ;; esac
+        case "$msg" in *'"message":"focus"'*) ;; *) exit 9 ;; esac
+        case "$msg" in *'"task_id":"review"'*) ;; *) exit 9 ;; esac
+        id=${msg#*'"request_id":"'}
+        id=${id%%'"'*}
+        say '{"type":"control_response","response":{"subtype":"error","request_id":"'"$id"'","error":"task finished"}}'
+        answer_initialize
+        case "$initialize" in *'"subtype":"send_task_message"'*'"task_id":"other"'*) ;; *) exit 9 ;; esac"#,
+    );
+    before_deadline(async {
+        let mut client = ClaudeClient::new(Some(options));
+        client.connect().await.unwrap();
+        assert!(client.send_task_message("", "go").await.is_err());
+        assert!(client.send_task_message("task", " ").await.is_err());
+        let error = client
+            .send_task_message("review", "focus")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("task finished"));
+        client.send_task_message("other", "continue").await.unwrap();
+        client.disconnect().await.unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
 async fn stop_task_targets_one_task_and_reports_rejection_without_interrupting() {
     let options = options_for(
         r#"answer_initialize

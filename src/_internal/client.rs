@@ -221,6 +221,15 @@ impl InternalClient {
             .await
     }
 
+    /// Send text to one native task.
+    pub async fn send_task_message(&self, task_id: &str, message: &str) -> Result<()> {
+        self.query
+            .as_ref()
+            .ok_or_else(|| ClaudeSDKError::cli_connection("Client not connected"))?
+            .send_task_message(task_id, message)
+            .await
+    }
+
     /// Set the permission mode.
     pub async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
         let query = self
